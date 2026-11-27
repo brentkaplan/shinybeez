@@ -288,6 +288,14 @@ jobs:
             if [ "$i" = "12" ]; then echo "ShinyProxy did not return 200 within ~60s"; exit 1; fi
             sleep 5
           done
+          # HTTP 200 is not enough: when the ShinyProxy jar and the custom landing template are out of step,
+          # ShinyProxy still answers 200 with a page cut off before the app list. Require the app link and,
+          # after it, the end of the document.
+          body=$(curl -fsS --max-time 10 http://127.0.0.1:8080/ || true)
+          case "$body" in
+            *'/app/shinybeez"'*'</html>'*) echo "landing page complete (app link and closing tag present)" ;;
+            *) echo "ShinyProxy landing page is incomplete (no app link or no closing tag)"; exit 1 ;;
+          esac
 
   # Deploy to shinyapps.io (parallel to ShinyProxy)
   deploy-shinyapps:
