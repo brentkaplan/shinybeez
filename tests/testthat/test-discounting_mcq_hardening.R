@@ -101,6 +101,14 @@ describe("friendly_discounting_error", {
     expect_match(msg, "Invalid imputation method", fixed = TRUE)
   })
 
+  it("translates the singular-gradient message from a failed regression fit", {
+    msg <- scoring$friendly_discounting_error(
+      "singular gradient matrix at initial parameter estimates"
+    )
+    expect_match(msg, "could not be fit", fixed = TRUE)
+    expect_no_match(msg, "An error occurred during scoring", fixed = TRUE)
+  })
+
   it("still falls back for genuinely unknown errors", {
     msg <- scoring$friendly_discounting_error("something completely unknown")
     expect_match(msg, "An error occurred during scoring", fixed = TRUE)
