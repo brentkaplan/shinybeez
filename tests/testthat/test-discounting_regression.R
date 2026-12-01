@@ -5,7 +5,8 @@ box::use(
 )
 
 box::use(
-  app / logic / discounting / regression
+  app / logic / discounting / regression,
+  app / logic / discounting / scoring,
 )
 
 # --- Test data helpers --------------------------------------------------------
@@ -343,5 +344,25 @@ describe("fit_and_format_regression", {
     expect_type(result, "list")
     expect_s3_class(result$results, "data.frame")
     expect_equal(nrow(result$results), 1)
+  })
+})
+
+describe("a failed regression fit", {
+  it("gets a friendly message for the singular-gradient error (98f00fde)", {
+    # Delays in seconds. At the starting value k = 0.01, exp(-k * x) is exactly 0 at every
+    # delay here (the smallest is 86400), so the gradient has rank 0 and nlsLM raises the error.
+    dat <- make_dd_data()
+    dat$x <- dat$x * 86400
+
+    err <- expect_error(
+      regression$fit_and_format_regression(dat, equation = "Exponential", method = "Pooled")
+    )
+    raw <- conditionMessage(err)
+    expect_match(raw, "singular gradient", fixed = TRUE)
+
+    msg <- scoring$friendly_discounting_error(raw)
+    expect_match(msg, "could not be fit", fixed = TRUE)
+    expect_no_match(msg, "An error occurred during scoring", fixed = TRUE)
+    expect_no_match(msg, "singular gradient", fixed = TRUE)
   })
 })

@@ -152,6 +152,18 @@ friendly_discounting_error <- function(msg) {
     list(
       pattern = "Response length not equal to 27",
       friendly = "MCQ data must contain exactly 27 items per participant. Please check your data."
+    ),
+    list(
+      # nlsLM runs its optimiser, then raises this when the gradient at the estimate it returns
+      # has rank 0. Seen with indifference points flat at 1, and with delays so large that the
+      # Exponential equation is 0 at every delay.
+      pattern = "singular gradient",
+      friendly = paste(
+        "The selected equation could not be fit to these data.",
+        "Try the other equation or a different analysis type.",
+        "This can happen when the indifference points show no discounting across delays,",
+        "or when delay values are very large (for example, delays in minutes rather than days)."
+      )
     )
   )
 
