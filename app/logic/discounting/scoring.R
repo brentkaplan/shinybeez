@@ -8,6 +8,10 @@ box::use(
   ggplot2,
 )
 
+box::use(
+  app / logic / validate[check_mcq_questions, mcq_question_number, quote_value],
+)
+
 # The only methods beezdiscounting accepts (mcq.R:27-28). Anything else — an empty string
 # from a selectInput that has not initialised yet, a stale value, NA — is rejected outright
 # with "Impute method must be one of none, ggm, GGM, inn, INN" (signature 1155c2d9, 21 events).
@@ -62,34 +66,16 @@ check_mcq_item_counts <- function(data) {
   short <- counts[counts != 27]
   if (length(short) > 0L) {
     detail <- paste0(
-      "Subject ", names(short), " has ", as.integer(short),
+      "Subject ", quote_value(names(short)), " has ", as.integer(short),
       " of the 27 required MCQ items",
       collapse = "; "
     )
     stop(detail, ". Each subject must have exactly 27 items.", call. = FALSE)
   }
 
-  # 27 rows is not 27 questions: a repeated question (and so a missing one) passed the
-  # count, and the scorer returned NA or a k computed from the wrong items.
-  question <- suppressWarnings(as.numeric(as.character(data$questionid)))
-  outside <- is.na(question) | !question %in% 1:27
-  if (any(outside)) {
-    stop(
-      "MCQ question numbers must be the whole numbers 1 to 27; found: ",
-      paste(utils::head(unique(as.character(data$questionid[outside])), 5), collapse = ", "),
-      ".",
-      call. = FALSE
-    )
-  }
-  repeated <- duplicated(data.frame(data$subjectid, question))
-  if (any(repeated)) {
-    first <- which(repeated)[1]
-    stop(
-      "Subject ", data$subjectid[first], " has question ", question[first],
-      " more than once. Each subject must answer each of the 27 questions exactly once.",
-      call. = FALSE
-    )
-  }
+  # The upload runs this check too; it is repeated here for data that came another way.
+  chk <- check_mcq_questions(data)
+  if (is.character(chk)) stop(chk, call. = FALSE)
   invisible(TRUE)
 }
 
@@ -210,12 +196,10 @@ score_and_format_mcq <- function(data, imputation = "none", trans = "none") {
   # the rows as uploaded, so questions listed out of order came back with other
   # questions' answers. Put each participant's questions in numeric order first;
   # participants keep the order they were uploaded in.
-  question_number <- suppressWarnings(as.numeric(as.character(data$questionid)))
-  if (is.factor(data$questionid) && !anyNA(question_number)) {
-    # the scorer orders a factor by its codes ("1", "10", "11", ...), not by number
-    data$questionid <- question_number
-  }
-  data <- data[order(match(data$subjectid, unique(data$subjectid)), question_number), ]
+  # As numbers: the scorer orders a factor by its codes and text as text ("1", "10", "11"),
+  # and "01" matches no question of its k table.
+  data$questionid <- mcq_question_number(data$questionid)
+  data <- data[order(match(data$subjectid, unique(data$subjectid)), data$questionid), ]
 
   calc_results <- score_mcq27(
     data,
@@ -245,6 +229,8 @@ score_and_format_mcq <- function(data, imputation = "none", trans = "none") {
 #' @return Tibble with k_rank and prop_ss (2 dp), classed `prop_ss_output` for plot()
 #' @export
 mean_prop_ss <- function(data) {
+  # prop_ss() looks questions up by number: "01" matched none and got a k rank of NA
+  data$questionid <- mcq_question_number(data$questionid)
   # prop_ss() warns once per participant with a missing response. The app tells the user
   # about missing MCQ data itself, once, so that warning is dropped; any other is kept.
   per_participant <- withCallingHandlers(

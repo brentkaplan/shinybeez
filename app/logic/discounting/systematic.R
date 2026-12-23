@@ -9,6 +9,10 @@ box::use(
   purrr,
 )
 
+box::use(
+  app / logic / validate[quote_value],
+)
+
 #' Compute systematic criteria for discounting data
 #'
 #' Splits data by id, applies check_unsystematic per participant,
@@ -18,9 +22,25 @@ box::use(
 #' @param c1 Local change criterion (default 0.2)
 #' @param c2 Global trend criterion (default 0.1)
 #' @return Data frame with systematic criteria results, one row per id,
-#'   sorted by original id order
+#'   sorted by original id order. Stops when an id has more than one row at a delay: the
+#'   criteria compare neighbouring delays. Regression accepts such data, so the upload does.
 #' @export
 compute_systematic_discounting <- function(data, c1 = 0.2, c2 = 0.1) {
+  repeated <- duplicated(data.frame(id = as.character(data$id), x = data$x))
+  if (any(repeated)) {
+    offenders <- unique(data.frame(id = as.character(data$id), x = data$x)[repeated, ])
+    shown <- utils::head(offenders, 5L)
+    stop(
+      "Systematic criteria need one indifference point per delay. These ids have more: ",
+      paste0(quote_value(shown$id), " at delay ", quote_value(shown$x), collapse = ", "),
+      if (nrow(offenders) > nrow(shown)) {
+        paste0(" (and ", nrow(offenders) - nrow(shown), " more)")
+      },
+      ". Combine or remove the repeated rows and upload again.",
+      call. = FALSE
+    )
+  }
+
   original_levels <- unique(data$id)
 
   data |>

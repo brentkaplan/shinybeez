@@ -9,6 +9,7 @@ box::use(
 
 box::use(
   app / logic / telemetry_schema,
+  app / logic / validate,
 )
 
 describe("level_rank()", {
@@ -289,5 +290,42 @@ describe("scrub and code edge cases from review", {
       "configuration_snapshot", list(module = "discounting", method = "Two Stage")
     )
     expect_identical(out$data$method, "Two_Stage")
+  })
+})
+
+describe("scrub_user_strings() and ids that packages print without quotes", {
+  it("removes the id and keeps the rest of the message", {
+    scrub <- telemetry_schema$scrub_user_strings
+    expect_identical(
+      scrub("duplicate delay(s) within id Jane Doe; each subject needs one"),
+      "duplicate delay(s) within id \u2026; each subject needs one"
+    )
+    expect_identical(
+      scrub("Duplicates found where id = P. 01. Check data and rerun."),
+      "Duplicates found where id = \u2026. Check data and rerun."
+    )
+    expect_identical(
+      scrub("Response length\n not equal to 27\n for subjectid: s 1"),
+      "Response length\n not equal to 27\n for subjectid: \u2026"
+    )
+  })
+
+  it("leaves messages about id columns alone", {
+    msg <- "The first column is not id; found 3 ids in the data"
+    expect_identical(telemetry_schema$scrub_user_strings(msg), msg)
+  })
+})
+
+describe("quote_value() and the scrubber", {
+  it("removes an unquoted id that contains a line break", {
+    expect_identical(
+      telemetry_schema$scrub_user_strings("not equal to 27 for subjectid: P\nSECRET"),
+      "not equal to 27 for subjectid: \u2026"
+    )
+  })
+
+  it("leaves nothing of an id that contains quotes", {
+    msg <- paste0("Subject ", validate$quote_value('A"B'), " has 26 items")
+    expect_identical(telemetry_schema$scrub_user_strings(msg), 'Subject "\u2026" has 26 items')
   })
 })

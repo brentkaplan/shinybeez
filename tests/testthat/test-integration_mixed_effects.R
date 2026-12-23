@@ -168,6 +168,14 @@ describe("Mixed Effects - upload minimal fixture", {
     expect_true(is.null(err_html) || !grepl("Error", err_html))
   })
 
+  it("groups the exported systematic criteria by the fitted factor, tab opened or not", {
+    require_app(app)
+    # The selector sits in the Systematic Criteria tab, which this test has not opened. While
+    # its value was empty, Export All pooled the drugs of a within-subject design.
+    group_by <- app$get_value(input = ns_id("mixed_effects_demand", "systematic_group_by"))
+    expect_identical(group_by, "drug")
+  })
+
   it("renders model summary for uploaded data", {
     require_app(app)
     html <- app$get_html(paste0("#", summary_id))

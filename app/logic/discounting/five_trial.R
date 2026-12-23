@@ -9,7 +9,7 @@ box::use(
 )
 
 box::use(
-  app / logic / validate[coded],
+  app / logic / validate[coded, quote_value],
 )
 
 #' The Qualtrics 5.5-Trial column vocabulary, in the case beezdiscounting expects
@@ -109,7 +109,7 @@ validate_five_trial <- function(data) {
     return(coded(
       "five_trial_duplicate_responseid",
       "The 5.5-Trial data have duplicate `ResponseId` values: ",
-      paste(utils$head(duplicated_ids, 5), collapse = ", "),
+      paste(quote_value(utils$head(duplicated_ids, 5)), collapse = ", "),
       ". Each response must appear exactly once."
     ))
   }

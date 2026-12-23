@@ -12,6 +12,7 @@ box::use(
 
 box::use(
   app / logic / reshape / detect[is_group_like, is_id_like],
+  app / logic / validate[has_grouped_number, ungroup_numbers],
 )
 
 sniff_lines <- 50L
@@ -39,25 +40,34 @@ sniff_delim <- function(lines) {
 }
 
 # Numeric cells in a `;` file: a decimal comma, a decimal point, or a whole number.
-number_cell <- "^\\s*[-+]?[0-9]+([.,][0-9]+)?\\s*$"
+number_cell <- "^\\s*[-+]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)\\s*$"
 
 # A `;` file is read as text and each numeric-looking cell has its decimal comma
 # turned into a point before type guessing, so `0,5` and `0.5` both parse, "10.5" is
 # never taken for 105, and a stray text cell leaves the column exactly as a comma
 # file with the same values would ("0.5", "bad", "1.5"), not as "0,5" for
 # readr::parse_number() to read as 5.
-# An id or group column is a label, as in convert_decimal_commas(): its commas stay as
-# typed, so an id "01,5" does not become the same id as "1,50".
+# An id or group column is a label, as in convert_decimal_commas(): it becomes a number only
+# when every label prints back as typed, so "001" stays apart from "1", and "01,5" from
+# "1,50".
 convert_semicolon_columns <- function(dat) {
   converted <- character(0)
   label <- is_label_name(names(dat))
+  # 1,234.50 shows that commas are grouping marks here: such a cell is read as its number and
+  # every other comma is left for validation to reject by name.
+  grouping <- any(vapply(dat[!label], shows_grouping, logical(1)))
   for (i in seq_along(dat)) {
     nm <- names(dat)[i]
     v <- dat[[nm]]
-    num <- !label[i] & !is.na(v) & grepl(number_cell, v, perl = TRUE)
+    if (grouping && !label[i]) v <- ungroup_cells(v)
+    num <- !label[i] & !is.na(v) & grepl(number_cell, v, perl = TRUE) &
+      !(grouping & grepl(",", v, fixed = TRUE))
     converted <- c(converted, trimws(v[num & grepl(",", v, fixed = TRUE)]))
     v[num] <- sub(",", ".", trimws(v[num]), fixed = TRUE)
-    dat[[nm]] <- type.convert(v, as.is = TRUE)
+    typed <- type.convert(v, as.is = TRUE)
+    # is.na() is also TRUE for an id typed "NaN"
+    lossless <- identical(is.na(typed), is.na(v)) && all(as.character(typed) == v, na.rm = TRUE)
+    dat[[nm]] <- if (!label[i] || lossless) typed else v
   }
   # A decimal comma in a header (`R$0,50`) cannot be a field separator here.
   comma_header <- grepl("[0-9],[0-9]", names(dat))
@@ -67,8 +77,19 @@ convert_semicolon_columns <- function(dat) {
   dat
 }
 
-# Columns named like an id or a group, series or condition.
-is_label_name <- function(nms) is_id_like(trimws(nms)) | is_group_like(nms)
+# Cells that hold nothing but a number with grouping commas, without the commas.
+ungroup_cells <- function(v) {
+  plain <- ungroup_numbers(v)
+  whole <- has_grouped_number(v) & !is.na(suppressWarnings(as.numeric(plain)))
+  v[whole] <- trimws(plain[whole])
+  v
+}
+
+# Columns named like an id or a group, series or condition. "monkey" is the id column of a
+# mixed-effects file.
+is_label_name <- function(nms) {
+  is_id_like(trimws(nms)) | is_group_like(nms) | tolower(trimws(nms)) == "monkey"
+}
 
 # Which columns hold measurements. A long file names them: x and y (or y_ll4), and every
 # other column is a label or a covariate the reader knows nothing about, so a `dose` of
@@ -92,7 +113,7 @@ comma_record <- function(converted = character(0)) {
 # A comma inside a number is a decimal mark in Brazil and most of Europe (7,5) and a
 # thousands separator in the US and Mexico (1,234). One cell cannot say which, so a comma
 # or tab file is judged as a whole.
-comma_number <- "^\\s*[-+]?[0-9]+,[0-9]+\\s*$"
+comma_number <- "^\\s*[-+]?[0-9]*,[0-9]+\\s*$"
 # 1,234 or 12,500: could be a thousands value. 7,5 and 12,50 could not, and neither could
 # 0,250, since no thousands value starts with zero.
 thousands_shaped <- "^\\s*[-+]?[1-9][0-9]{0,2},[0-9]{3}\\s*$"
@@ -108,11 +129,26 @@ currency_header <- function(mark) {
 }
 comma_header <- currency_header(",")
 point_header <- currency_header("\\.")
+# A cell that starts with such a number and goes on with a unit, or has a currency before it:
+# $0.50, 6.5 drinks. "1. Never" is an answer label. Any short prefix counts as a currency
+# (NT$, Rs., CHF): one that is missing from a list would turn 1,234 into 1.234 unnoticed.
+number_start <- "^\\s*[-+]?\\s*[^0-9\\s]{0,5}\\s*[-+]?"
+decorated_point <- paste0(
+  number_start, "(?:[0-9]+\\.[0-9]+|(?<![A-Za-z.])\\.[0-9]+)(?![0-9.,])"
+)
+
+# Whether a column has a cell that starts with a number holding grouping commas. The same
+# number inside a sentence ("Population 1,234,567") says nothing about the number columns.
+shows_grouping <- function(v) {
+  any(has_grouped_number(v) & grepl(paste0(number_start, "[0-9]"), v, perl = TRUE))
+}
 
 # Whether the measurement columns write any number with a decimal point. `text` is the
 # file read as text: type guessing turns "1.0" into 1 and would hide the point.
 uses_decimal_point <- function(text) {
-  in_column <- vapply(text, function(v) any(grepl(point_number, v, perl = TRUE)), logical(1))
+  in_column <- vapply(text, function(v) {
+    any(grepl(point_number, v, perl = TRUE) | grepl(decorated_point, v, perl = TRUE))
+  }, logical(1))
   any(in_column) || any(grepl(point_header, names(text), perl = TRUE))
 }
 
@@ -123,6 +159,9 @@ uses_decimal_point <- function(text) {
 #' the comma as its decimal mark. A file whose comma numbers all look like 1,234, or one
 #' that mixes commas and points, is returned as read, so validation rejects the cell by
 #' name rather than the reader guessing.
+#'
+#' 1,234.50 and 1,234,567 can only hold grouping commas. Such a number shows that the file
+#' does not use decimal commas, and a cell that is nothing else is read as the number it is.
 #'
 #' Id and group columns are labels, not measurements: they are never rewritten and are not
 #' evidence either way, so an id "01,5" stays distinct from "1,50" and a group label "1,5"
@@ -135,6 +174,11 @@ uses_decimal_point <- function(text) {
 convert_decimal_commas <- function(dat, read_text) {
   measured <- is_measured(names(dat))
   is_text <- measured & vapply(dat, is.character, logical(1))
+  grouped <- vapply(dat[is_text], shows_grouping, logical(1))
+  for (nm in names(grouped)[grouped]) {
+    dat[[nm]] <- type.convert(ungroup_cells(dat[[nm]]), as.is = TRUE)
+  }
+  is_text <- measured & vapply(dat, is.character, logical(1))
   hits <- lapply(dat[is_text], function(v) !is.na(v) & grepl(comma_number, v, perl = TRUE))
   header_hit <- measured & grepl(comma_header, names(dat), perl = TRUE)
   header_numbers <- gsub("[^0-9,+-]", "", names(dat)[header_hit])
@@ -142,7 +186,8 @@ convert_decimal_commas <- function(dat, read_text) {
     unlist(Map(function(v, hit) trimws(v[hit]), dat[is_text], hits), use.names = FALSE),
     header_numbers
   )
-  decimal_file <- length(found) > 0 &&
+  decimal_file <- length(found) > 0 && !any(grouped) &&
+    !any(has_grouped_number(names(dat)[measured])) &&
     !all(grepl(thousands_shaped, found, perl = TRUE)) &&
     !uses_decimal_point(read_text()[measured])
   if (!decimal_file) {
@@ -196,10 +241,13 @@ read_delimited <- function(file, delim) {
   read <- function(...) {
     vroom$vroom(file, delim = delim, show_col_types = FALSE, locale = no_grouping, ...)
   }
-  convert_decimal_commas(
-    read(guess_max = Inf),
-    read_text = function() read(col_types = vroom$cols(.default = vroom$col_character()))
-  )
+  read_text <- function() read(col_types = vroom$cols(.default = vroom$col_character()))
+  dat <- convert_decimal_commas(read(guess_max = Inf), read_text)
+  # Above 2^53 a double cannot tell neighbouring whole numbers apart: such ids stay text.
+  too_long <- is_label_name(names(dat)) &
+    vapply(dat, function(v) is.numeric(v) && any(abs(v) >= 2^53, na.rm = TRUE), logical(1))
+  if (any(too_long)) dat[too_long] <- read_text()[too_long]
+  dat
 }
 
 read_comma <- function(path, first_line) {
