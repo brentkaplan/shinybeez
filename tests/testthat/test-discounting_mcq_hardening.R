@@ -123,7 +123,7 @@ describe("score_and_format_mcq", {
 
     expect_error(
       scoring$score_and_format_mcq(short),
-      "Subject 1 has 26 of the 27 required MCQ items",
+      "Subject \"1\" has 26 of the 27 required MCQ items",
       fixed = TRUE
     )
   })
@@ -133,8 +133,8 @@ describe("score_and_format_mcq", {
     short <- short[-c(1, 28), ] # subjects 1 and 2 each lose an item
 
     err <- expect_error(scoring$score_and_format_mcq(short))
-    expect_match(conditionMessage(err), "Subject 1", fixed = TRUE)
-    expect_match(conditionMessage(err), "Subject 2", fixed = TRUE)
+    expect_match(conditionMessage(err), "Subject \"1\"", fixed = TRUE)
+    expect_match(conditionMessage(err), "Subject \"2\"", fixed = TRUE)
   })
 
   it("scores a complete 27-item dataset", {
@@ -235,5 +235,25 @@ describe("score_and_format_mcq - one row per question", {
     expect_no_error(suppressWarnings(scoring$score_and_format_mcq(mcq_rows(27:1))))
     shuffled <- mcq_rows(as.character(c(14:27, 1:13)))
     expect_no_error(suppressWarnings(scoring$score_and_format_mcq(shuffled)))
+  })
+})
+
+# "01" to "27" passed every check, but joined to no question of the k table, so the
+# proportion at the lowest k was wrong and a rank without a k appeared.
+describe("MCQ question ids with leading zeros", {
+  padded <- data.frame(
+    subjectid = "s1", questionid = sprintf("%02d", 1:27), response = c(0, rep(1, 26))
+  )
+  plain <- transform(padded, questionid = 1:27)
+
+  it("gives the same proportions as plain question numbers", {
+    expect_equal(scoring$mean_prop_ss(padded), scoring$mean_prop_ss(plain))
+    expect_equal(scoring$mean_prop_ss(padded)$prop_ss[1], 0.33)
+  })
+
+  it("gives the same scores as plain question numbers", {
+    expect_equal(
+      scoring$score_and_format_mcq(padded)$results, scoring$score_and_format_mcq(plain)$results
+    )
   })
 })

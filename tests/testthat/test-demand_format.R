@@ -290,3 +290,23 @@ describe("malformed long-like schemas", {
     expect_type(res, "character")
   })
 })
+
+# An id in more than one group is analysed as one curve per group, so each of those curves
+# needs two prices of its own.
+describe("price sufficiency of an id that spans groups", {
+  spanning <- data.frame(
+    id = 1, group = c("a", "a", "a", "b"), x = c(0, 1, 2, 5), y = c(9, 5, 2, 1)
+  )
+
+  it("rejects a group of the id with a single price, naming both", {
+    res <- validate$check_demand_sufficiency(spanning)
+    expect_identical(validate$reason_code(res), "insufficient_price_points")
+    expect_match(res, '"1" in group "b"', fixed = TRUE)
+  })
+
+  it("accepts it once every group has two prices", {
+    expect_true(validate$check_demand_sufficiency(
+      rbind(spanning, data.frame(id = 1, group = "b", x = 6, y = 0))
+    ))
+  })
+})

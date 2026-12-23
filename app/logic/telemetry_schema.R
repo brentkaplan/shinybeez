@@ -84,11 +84,22 @@ level_allows <- function(level, type) {
   level_rank(level) >= level_rank(tier)
 }
 
+# "duplicate delay(s) within id X; each subject ...", "Duplicates found where id = X. Check
+# data ..." and "... for subjectid: X": group 1 is the text before the id. An id may hold any
+# character, so the match runs to the package's own next words or to the end.
+unquoted_ids <- c(
+  "(?s)(\\bwithin id ).*?(?=; each |$)",
+  "(?s)(\\bwhere id = ).*?(?=\\. Check data|$)",
+  "(?s)(\\bfor subjectid: ).*$"
+)
+
 #' Remove user-provided text from a message
 #'
 #' Validation and error messages quote the offending header or value in double quotes
 #' (`Could not parse "age"`). Every double-quoted substring becomes `"…"` and the result is
 #' truncated, so a message keeps its shape for grouping but none of the user's strings.
+#' beezdemand and beezdiscounting print an id without quotes; the text around it is fixed
+#' (see `unquoted_ids`), so the id is removed there too.
 #'
 #' @param x A character scalar (anything else is returned unchanged).
 #' @param max_chars Length limit after scrubbing.
@@ -102,6 +113,9 @@ scrub_user_strings <- function(x, max_chars = 500L) {
   # apostrophes in "can't" and "user's" are left alone.
   out <- gsub("(?<![[:alpha:]])'[^']*'", "'…'", out, perl = TRUE)
   out <- gsub("`[^`]*`", "`…`", out)
+  for (pattern in unquoted_ids) {
+    out <- sub(pattern, "\\1…", out, perl = TRUE)
+  }
   if (nchar(out) > max_chars) {
     out <- substr(out, 1L, max_chars)
   }

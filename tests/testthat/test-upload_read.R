@@ -401,3 +401,157 @@ describe("decimal_comma_notice", {
     expect_null(upload_read$decimal_comma_notice(dat))
   })
 })
+
+describe("read_upload() and numbers with grouping commas", {
+  it("reads 1,234.50 and 1,234,567 as numbers in a comma file", {
+    dat <- upload_read$read_upload(
+      write_upload(c("id,x,y", '1,0,"1,234.50"', '1,1,"1,234,567"', "1,2,3")), "csv"
+    )
+    expect_identical(dat$y, c(1234.5, 1234567, 3))
+  })
+
+  it("takes 1,234.50 as proof that the file writes decimals with a point", {
+    dat <- upload_read$read_upload(
+      write_upload(c("id,x,y", '1,0,"1,234.50"', '1,1,"7,5"', "1,2,3")), "csv"
+    )
+    expect_identical(dat$y[2], "7,5")
+    expect_null(upload_read$decimal_comma_notice(dat))
+  })
+
+  it("still leaves 1,234 alone, which could be either", {
+    dat <- upload_read$read_upload(write_upload(c("id,x,y", '1,0,"1,234"', "1,1,3")), "csv")
+    expect_identical(dat$y, c("1,234", "3"))
+  })
+
+  it("does not rewrite an id, a group or a long file's covariate", {
+    dat <- upload_read$read_upload(
+      write_upload(c("id,group,dose,x,y", '"1,234.50","1,234,567","1,234.50",0,3')), "csv"
+    )
+    expect_identical(dat$id, "1,234.50")
+    expect_identical(dat$group, "1,234,567")
+    expect_identical(dat$dose, "1,234.50")
+  })
+})
+
+# type.convert() read the ids "001" and "1" as one participant.
+describe("read_upload() and labels with leading zeros in a semicolon file", {
+  it("keeps 001 and 1 apart, as a comma file does", {
+    rows <- c("001;01;1;8", "001;01;2;6", "1;1;3;4", "1;1;4;3")
+    semi <- upload_read$read_upload(write_upload(c("id;group;x;y", rows)), "csv")
+    comma <- upload_read$read_upload(
+      write_upload(c("id,group,x,y", gsub(";", ",", rows))), "csv"
+    )
+    expect_identical(semi$id, c("001", "001", "1", "1"))
+    expect_identical(semi$id, comma$id)
+    expect_identical(semi$group, comma$group)
+  })
+
+  it("keeps a T/F group label as typed and a missing label missing", {
+    dat <- upload_read$read_upload(
+      write_upload(c("id;group;x;y", "1;T;1;8", "2;;1;6", "3;F;1;4")), "csv"
+    )
+    expect_identical(dat$id, 1:3)
+    expect_identical(dat$group, c("T", NA, "F"))
+  })
+})
+
+describe("read_upload() and mixed grouping and decimal commas", {
+  it("does not read 7,5 as a decimal beside $1,234.50", {
+    dat <- upload_read$read_upload(
+      write_upload(c("id,x,y", '1,0,"$1,234.50"', '1,1,"7,5"')), "csv"
+    )
+    expect_identical(dat$y, c("$1,234.50", "7,5"))
+  })
+
+  it("keeps the ids of a semicolon file whose id column is monkey", {
+    dat <- upload_read$read_upload(write_upload(c("monkey;x;y", "001;1;8", "1;1;6")), "csv")
+    expect_identical(dat$monkey, c("001", "1"))
+  })
+})
+
+describe("read_upload() and conflicting number styles", {
+  read <- function(...) upload_read$read_upload(write_upload(c(...), env = parent.frame()), "csv")
+
+  it("leaves comma numbers of a semicolon file alone beside 1,234.50", {
+    dat <- read("id;x;y", "P;1;1,234.50", "P;2;7,5", "P;3;1,234")
+    expect_identical(as.character(dat$y), c("1234.50", "7,5", "1,234"))
+  })
+
+  it("takes a decimal point beside a currency or a unit as proof of decimal points", {
+    dat <- read("id,x,y", '1,"\u20ac0.50",3', '1,"1,234",2', '1,"7,5",1')
+    expect_identical(dat$x, c("\u20ac0.50", "1,234", "7,5"))
+    dat <- read("id,x,y", "1,1,6.5 drinks", '1,2,"7,5"')
+    expect_identical(dat$y, c("6.5 drinks", "7,5"))
+  })
+
+  it("does not take a numbered answer label for a decimal point", {
+    dat <- read("id,answer,5", '1,1. Never,"7,5"')
+    expect_identical(dat[["5"]], 7.5)
+  })
+
+  it("reads ,5 as 0.5 where commas are decimal marks", {
+    expect_identical(read("id;x;y", "1;1;,5", "1;2;1,5")$y, c(0.5, 1.5))
+    expect_identical(read("id,x,y", '1,1,",5"', '1,2,"1,5"')$y, c(0.5, 1.5))
+  })
+})
+
+describe("read_upload() and ids a number cannot hold", {
+  it("keeps 16-digit ids apart in comma and semicolon files", {
+    ids <- c("9007199254740992", "9007199254740993")
+    for (sep in c(",", ";")) {
+      dat <- upload_read$read_upload(
+        write_upload(c(paste("id", "x", "y", sep = sep), paste(ids, 1, 2, sep = sep))), "csv"
+      )
+      expect_identical(dat$id, ids)
+    }
+  })
+
+  it("keeps an id typed NaN in a semicolon file", {
+    dat <- upload_read$read_upload(write_upload(c("id;x;y", "NaN;1;2", "1;1;2")), "csv")
+    expect_identical(dat$id, c("NaN", "1"))
+  })
+})
+
+describe("read_upload() and a grouped number in free text", {
+  it("does not take it as proof about the number columns", {
+    dat <- upload_read$read_upload(write_upload(c(
+      "id;x;y;notes", "1;1;7,5;Population 1,234,567", "1;2;3,5;Control"
+    )), "csv")
+    expect_identical(dat$y, c(7.5, 3.5))
+    dat <- upload_read$read_upload(write_upload(c(
+      "id,x,y,notes", '1,1,"7,5","Population 1,234,567"', '1,2,"3,5",Control'
+    )), "csv")
+    expect_identical(dat$y, c(7.5, 3.5))
+    expect_identical(dat$notes, c("Population 1,234,567", "Control"))
+  })
+})
+
+describe("read_upload() and proof from a cell with any short currency prefix", {
+  it("does not read 1,234 as 1.234 beside a grouped price or a decimal point", {
+    for (price in c("NT$2,500.00", "Rs. 2,500.00", "(CHF 2,500.00)", "\u20ba2,500,000")) {
+      dat <- upload_read$read_upload(
+        write_upload(c("id;x;y", "P;1,234;5", paste0("P;", price, ";3"))), "csv"
+      )
+      expect_identical(dat$x, c("1,234", price))
+    }
+    dat <- upload_read$read_upload(
+      write_upload(c("id,x,y", 'P,"1,234",5', "P,NT$0.50,3")), "csv"
+    )
+    expect_identical(dat$x, c("1,234", "NT$0.50"))
+  })
+})
+
+describe("read_upload() and an abbreviation before a number in a comments column", {
+  it("still reads the decimal commas of the number columns", {
+    for (note in c("Pop. 1,234,567", "ver. 2.5 used")) {
+      dat <- upload_read$read_upload(write_upload(c(
+        "id;x;y;notes", paste0("P;1;7,5;", note), "P;2;3,5;Control"
+      )), "csv")
+      expect_identical(dat$y, c(7.5, 3.5))
+      dat <- upload_read$read_upload(write_upload(c(
+        "id,x,y,notes", paste0('P,1,"7,5","', note, '"'), 'P,2,"3,5",Control'
+      )), "csv")
+      expect_identical(dat$y, c(7.5, 3.5))
+    }
+  })
+})

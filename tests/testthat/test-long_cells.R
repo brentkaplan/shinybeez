@@ -257,3 +257,94 @@ describe("check_data() on a long indifference-point file", {
     )
   })
 })
+
+# A minus typed by a word processor is not the ASCII one. Reading the digits alone turned
+# "\u22123" into 3.
+describe("parse_single_number and signs", {
+  it("reads a typographic minus as a minus", {
+    cells <- c("\u22123", "\uff0d3", "\ufe633", "\u20133", "$\u22120.50", "\u22123 drinks")
+    expect_equal(validate$parse_single_number(cells), c(-3, -3, -3, -3, -0.5, -3))
+  })
+
+  it("still refuses a range written with an en dash", {
+    expect_identical(validate$parse_single_number(c("1\u20132", "1 \u2013 2")), c(NA_real_, NA_real_))
+  })
+
+  it("does not take a parenthesised or trailing-minus number for a positive one", {
+    cells <- c("(3)", "($3.00)", "$(3.00)", "3-", "3 -", "3\u2212")
+    expect_identical(validate$parse_single_number(cells), rep(NA_real_, length(cells)))
+  })
+
+  it("keeps a number whose unit is in parentheses", {
+    expect_equal(validate$parse_single_number(c("6 (drinks)", "$1 (USD)")), c(6, 1))
+  })
+})
+
+describe("parse_single_number and grouped thousands", {
+  it("reads a number whose commas can only be grouping marks", {
+    cells <- c("1,234.50", "$1,234.50", "1,234,567", "-12,345.6", "1,234.50 drinks")
+    expect_equal(validate$parse_single_number(cells), c(1234.5, 1234.5, 1234567, -12345.6, 1234.5))
+  })
+
+  it("does not read malformed grouping", {
+    cells <- c("1,234", "12,34.5", "1,2345.6", "1234,567.8", "1.234,50", "1,234,56")
+    expect_identical(validate$parse_single_number(cells), rep(NA_real_, length(cells)))
+  })
+})
+
+describe("parse_single_number and signs with symbols between", {
+  it("reads a typographic minus before a currency sign or in an exponent", {
+    expect_equal(validate$parse_single_number(c("\u2212$3", "1e\u22123")), c(-3, 0.001))
+  })
+
+  it("does not take a label's parentheses for accounting", {
+    expect_equal(validate$parse_single_number("drinks (6)"), 6)
+  })
+})
+
+describe("parse_single_number and text beside the number", {
+  it("reads a number in parentheses after a word as that number", {
+    expect_equal(validate$parse_single_number(c("day (7)", "day (30)", "(about 3)")), c(7, 30, 3))
+  })
+
+  it("refuses accounting negatives with a currency inside or outside the parentheses", {
+    cells <- c("US$(3)", "(US$3)", "(\u20ac3)", "R$ (3.50)")
+    expect_identical(validate$parse_single_number(cells), rep(NA_real_, length(cells)))
+  })
+
+  it("does not lose a leading decimal comma or the sign before a currency", {
+    expect_identical(validate$parse_single_number(c(",5", "$,5")), c(NA_real_, NA_real_))
+    expect_equal(validate$parse_single_number(c("\u2212R$3", "-US$ 0.50")), c(-3, -0.5))
+  })
+
+  it("ungroups a factor by its labels", {
+    expect_identical(validate$ungroup_numbers(factor(c("1,234.5", "3", NA))), c("1234.5", "3", NA))
+  })
+})
+
+describe("quote_value", {
+  it("keeps ids that differ only by a quote apart, in one clean pair of quotes", {
+    out <- validate$quote_value(c('A"B', "AB"))
+    expect_false(out[1] == out[2])
+    expect_identical(lengths(regmatches(out, gregexpr("\"", out, fixed = TRUE))), c(2L, 2L))
+  })
+})
+
+describe("parse_single_number and accounting negatives with a trailing or spelled currency", {
+  it("refuses them", {
+    cells <- c(
+      "(3.50\u20ac)", "(USD 3)", "(3 USD)", "EUR (3)", "( $ 3 )", "(Rs. 3)", "Rp (3)", "(3 kr)"
+    )
+    expect_identical(validate$parse_single_number(cells), rep(NA_real_, length(cells)))
+  })
+})
+
+describe("parse_single_number and a currency it has no name for", {
+  it("reads the sign, or refuses the cell, but never drops the sign", {
+    expect_equal(validate$parse_single_number(c("-NT$3", "\u2212S$ 2.50", "-\u20ba4")), c(-3, -2.5, -4))
+    cells <- c("-Lt 3", "(NT$3)", "(\u20ba3)", "(3\u20ba)")
+    expect_identical(validate$parse_single_number(cells), rep(NA_real_, length(cells)))
+    expect_equal(validate$parse_single_number(c("NT$3", "Rp 3", "\u20ba3")), c(3, 3, 3))
+    expect_equal(validate$parse_single_number("-Rp 3"), -3)
+  })
+})

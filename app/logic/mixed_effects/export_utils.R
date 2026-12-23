@@ -663,6 +663,25 @@ write_model_summary_sheet <- function(wb, model_text, openxlsx) {
   invisible(TRUE)
 }
 
+#' The columns and data the exported systematic criteria are computed from
+#'
+#' Read from the same settings as the rest of the workbook, so that changing the sidebar
+#' after a fit cannot put the criteria of one response beside the model of another.
+#' @param settings Settings being exported (see `export_source()`), with `df_raw`
+#' @param group_by Columns picked in the on-screen grouping selector; only factors of the
+#'   exported settings are used
+#' @return Named list of arguments for `compute_systematic_criteria()`
+#' @export
+systematic_source <- function(settings, group_by) {
+  list(
+    df_raw = settings$df_raw,
+    id_col = settings$id_var,
+    x_col = settings$x_var,
+    y_col = settings$y_var,
+    group_vars = intersect(group_by, setdiff(settings$factors, c("None", "")))
+  )
+}
+
 #' What an export should describe: the fit, or the current sidebar
 #'
 #' A fitted model is exported with the settings and data it ran with. The sidebar can be

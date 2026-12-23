@@ -9,6 +9,10 @@ box::use(
   rhino,
 )
 
+box::use(
+  app / logic / telemetry_schema[scrub_user_strings],
+)
+
 #' Map equation UI label to beezdemand equation code
 #'
 #' @param eq_label Character string from UI selectInput
@@ -183,7 +187,6 @@ fit_demand_grouped <- function(data, eq, agg, k, constrainq0 = NULL) {
     dplyr$group_by(group) |>
     dplyr$group_map(
       ~ {
-        grp <- as.character(dplyr$first(.y$group))
         fit_result <- tryCatch(
           fit_demand_fixed(
             data = .x,
@@ -193,9 +196,10 @@ fit_demand_grouped <- function(data, eq, agg, k, constrainq0 = NULL) {
             constrainq0 = constrainq0
           ),
           error = function(e) {
-            # interpolate as data: a group label is user text, not a glue template
-            fit_error <- conditionMessage(e)
-            rhino$log$warn("Group '{grp}' failed to fit: {fit_error}")
+            # The label is the user's text and stays out of the log; the interface names the
+            # failed groups. The message is interpolated as data, not as a glue template.
+            fit_error <- scrub_user_strings(conditionMessage(e))
+            rhino$log$warn("A group failed to fit: {fit_error}")
             NULL
           }
         )
@@ -218,11 +222,7 @@ fit_demand_grouped <- function(data, eq, agg, k, constrainq0 = NULL) {
   failed_groups <- setdiff(all_groups, succeeded_groups)
 
   if (length(failed_groups) > 0) {
-    failed_summary <- paste0(
-      length(failed_groups), " of ", length(all_groups),
-      " groups failed to fit: ", paste(failed_groups, collapse = ", ")
-    )
-    rhino$log$warn("{failed_summary}")
+    rhino$log$warn("{length(failed_groups)} of {length(all_groups)} groups failed to fit")
   }
 
   if (length(group_fits) == 0) {

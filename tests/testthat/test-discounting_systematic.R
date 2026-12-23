@@ -199,3 +199,18 @@ describe("compute_systematic_discounting", {
     expect_true(result$c2_pass)
   })
 })
+
+# beezdiscounting 0.4.0.9000 refuses a repeated delay with a message that carries the id
+# unquoted, so the id reached the logs.
+describe("compute_systematic_discounting() and a repeated delay", {
+  it("names the quoted ids and delays and says what is needed", {
+    dat <- data.frame(
+      id = rep(c("CaseX", "ok"), each = 4), x = c(1, 7, 7, 30, 1, 7, 14, 30),
+      y = c(.9, .6, .3, .2, .9, .6, .3, .2)
+    )
+    err <- expect_error(systematic$compute_systematic_discounting(dat))
+    expect_match(conditionMessage(err), '"CaseX" at delay "7"', fixed = TRUE)
+    expect_match(conditionMessage(err), "one indifference point per delay", fixed = TRUE)
+    expect_no_match(conditionMessage(err), '"ok"', fixed = TRUE)
+  })
+})

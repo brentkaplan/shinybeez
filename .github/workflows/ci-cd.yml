@@ -137,9 +137,8 @@ jobs:
           type=semver,pattern={{major}}.{{minor}}
           type=sha
 
-    # Build, smoke-test, then push. Production pulls :latest, so an image must not reach
-    # the registry until it has answered a request. The image is built once: the push step
-    # below reuses this step's layers from the builder cache.
+    # Build, smoke-test, then push. An image must not reach the registry until it has
+    # answered a request. The push step below uploads this very image; nothing is rebuilt.
     - name: Build Docker image
       uses: docker/build-push-action@v7
       with:
@@ -171,19 +170,29 @@ jobs:
         docker stop smoke-test && docker rm smoke-test
         exit 1
 
-    # Keeps the id `build`: the job output, the SBOM and the Trivy scan read this step's
-    # digest, which is the pushed image's.
+    # Keeps the id `build`: the job output, the SBOM, the Trivy scan and the deploy jobs read
+    # this step's digest, which is the tested image's.
     - name: Push Docker image
       id: build
       if: github.event_name != 'pull_request'
-      uses: docker/build-push-action@v7
-      with:
-        context: .
-        platforms: linux/amd64
-        push: true
-        tags: ${{ steps.meta.outputs.tags }}
-        labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha
+      env:
+        TAGS: ${{ steps.meta.outputs.tags }}
+      run: |
+        set -euo pipefail
+        first=""
+        while IFS= read -r tag; do
+          if [ -z "$tag" ]; then continue; fi
+          docker tag shinybeez-smoke "$tag"
+          docker push "$tag"
+          first="${first:-$tag}"
+        done <<< "$TAGS"
+        if [ -z "$first" ]; then echo "No tags to push"; exit 1; fi
+        digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$first" \
+          | sed -n "s|^\(docker\.io/\)\{0,1\}${IMAGE_NAME}@||p" | head -n 1)
+        case "$digest" in
+          sha256:*) echo "digest=$digest" >> "$GITHUB_OUTPUT"; echo "pushed $digest" ;;
+          *) echo "No registry digest for $first"; exit 1 ;;
+        esac
 
     - name: Generate SBOM
       if: github.event_name != 'pull_request'
@@ -218,7 +227,10 @@ jobs:
         port: 22
         script: |
           set -euo pipefail
-          docker pull brentkaplan/shinybeez:develop
+          # By digest: this run's tested image, whatever :develop points to by now.
+          image="brentkaplan/shinybeez@${{ needs.build.outputs.image-digest }}"
+          docker pull "$image"
+          docker tag "$image" brentkaplan/shinybeez:develop
           docker images brentkaplan/shinybeez:develop --format "{{.ID}} {{.CreatedAt}}"
           docker image prune -f
           echo "Staging image refreshed. No ShinyProxy restart: shinybeez-develop has no pre-warmed seats, so"
@@ -234,6 +246,10 @@ jobs:
     runs-on: ubuntu-latest
     name: Deploy to Production
     environment: production
+    # One host: two releases must not swap each other's image between tag and restart.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
 
     steps:
     - name: Deploy to production ShinyProxy
@@ -247,6 +263,13 @@ jobs:
         command_timeout: 15m
         script: |
           set -euo pipefail
+          # Download first, so that nothing slow sits between the idle check and the restart: a user
+          # who connected during a download after the check was dropped. By digest: this run's tested
+          # image, whatever :latest points to by now. :next only keeps a concurrent `image prune` (the
+          # staging job) off it; :latest does not move until the check has passed.
+          image="brentkaplan/shinybeez@${{ needs.build.outputs.image-digest }}"
+          docker pull "$image"
+          docker tag "$image" brentkaplan/shinybeez:next
           # Fail-closed guard using ShinyProxy's own recyclability signal (verified live on the droplet):
           #   GET :9090/actuator/recyclable -> {"isRecyclable":<bool>,"activeConnections":<int>}
           # A restart cycles the whole shared JVM (both specs), so proceed ONLY when ShinyProxy reports it is
@@ -262,10 +285,12 @@ jobs:
           safe=0
           while :; do
             attempt=$(( attempt + 1 ))
-            rec=$(curl -s -m 10 http://127.0.0.1:9090/actuator/recyclable 2>/dev/null || true)
+            # A reply that was cut off or timed out is no reading.
+            rec=$(curl -sf -m 10 http://127.0.0.1:9090/actuator/recyclable 2>/dev/null) || rec=""
             echo "recyclable probe ${attempt}: ${rec:-<no response>}"
             if printf '%s' "$rec" | grep -q '"isRecyclable":true' \
-               && printf '%s' "$rec" | grep -qE '"activeConnections":0([,}]|$)'; then
+               && printf '%s' "$rec" | grep -qE '"activeConnections":0[,}]' \
+               && printf '%s' "$rec" | grep -qE '^\{.*\}[[:space:]]*$'; then
               safe=1
               break
             fi
@@ -276,16 +301,30 @@ jobs:
             echo "Aborting restart: ShinyProxy not safely recyclable after ~6 min of polling (need isRecyclable=true, activeConnections=0). Retry when idle."
             exit 1
           fi
-          docker pull brentkaplan/shinybeez:latest
-          docker images brentkaplan/shinybeez:latest --format "{{.ID}} {{.CreatedAt}}"
-          docker image prune -f
-          systemctl restart shinyproxy
-          systemctl is-active --quiet shinyproxy || { echo "shinyproxy not active after restart"; exit 1; }
+          # Keep the running image as :previous, and go back to it when ShinyProxy does not come up.
+          # An older :previous must never stand in for it, so a failed tag stops the deploy.
+          if docker image inspect brentkaplan/shinybeez:latest >/dev/null 2>&1; then
+            docker tag brentkaplan/shinybeez:latest brentkaplan/shinybeez:previous
+          else
+            docker rmi brentkaplan/shinybeez:previous 2>/dev/null || true
+          fi
+          roll_back() {
+            echo "$1"
+            if docker image inspect brentkaplan/shinybeez:previous >/dev/null 2>&1; then
+              echo "Rolling back to the previous image"
+              docker tag brentkaplan/shinybeez:previous brentkaplan/shinybeez:latest
+              systemctl restart shinyproxy || echo "ShinyProxy did not restart on the previous image either"
+            fi
+            exit 1
+          }
+          docker tag "$image" brentkaplan/shinybeez:latest
+          systemctl restart shinyproxy || roll_back "shinyproxy restart failed"
+          systemctl is-active --quiet shinyproxy || roll_back "shinyproxy not active after restart"
           for i in $(seq 1 12); do
             code=$(curl -fsS -o /dev/null -w "%{http_code}" --max-time 10 http://127.0.0.1:8080/ || echo 000)
             echo "smoke attempt $i: ShinyProxy landing HTTP $code"
             if [ "$code" = "200" ]; then break; fi
-            if [ "$i" = "12" ]; then echo "ShinyProxy did not return 200 within ~60s"; exit 1; fi
+            if [ "$i" = "12" ]; then roll_back "ShinyProxy did not return 200 within ~60s"; fi
             sleep 5
           done
           # HTTP 200 is not enough: when the ShinyProxy jar and the custom landing template are out of step,
@@ -296,6 +335,9 @@ jobs:
             *'/app/shinybeez"'*'</html>'*) echo "landing page complete (app link and closing tag present)" ;;
             *) echo "ShinyProxy landing page is incomplete (no app link or no closing tag)"; exit 1 ;;
           esac
+          docker images brentkaplan/shinybeez:latest --format "{{.ID}} {{.CreatedAt}}"
+          docker rmi brentkaplan/shinybeez:next || true
+          docker image prune -f
 
   # Deploy to shinyapps.io (parallel to ShinyProxy)
   deploy-shinyapps:

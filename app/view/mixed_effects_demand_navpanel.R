@@ -550,6 +550,10 @@ navpanel_server <- function(id, sidebar_reactives, fit_task) {
       )
     })
 
+    # Export All reads this selector too. Drawn only with its tab open, it had no value until
+    # then, and the export pooled the levels of a within-subject factor.
+    shiny$outputOptions(output, "systematic_group_ui", suspendWhenHidden = FALSE)
+
     # Systematic Criteria table. A reactive read only by the table output, so it
     # computes while the Systematic Criteria subtab is visible and not before.
     # The early exits cancel rather than clear, keeping the last table on screen.
@@ -646,6 +650,17 @@ navpanel_server <- function(id, sidebar_reactives, fit_task) {
     last_fit_df <- shiny$reactiveVal(NULL)
     last_fit_cov <- shiny$reactiveVal(NULL)
     last_fit_settings <- shiny$reactiveVal(NULL)
+    # The systematic-criteria grouping that goes with the fit. The selector offers only the
+    # factors selected now, so once other factors are picked its value no longer says how the
+    # fitted data were grouped.
+    last_fit_groups <- shiny$reactiveVal(NULL)
+    shiny$observe({
+      fitted <- last_fit_settings()
+      groups <- systematic_group_vars()
+      if (!is.null(fitted) && setequal(sidebar_reactives$selected_factors(), fitted$factors)) {
+        last_fit_groups(groups)
+      }
+    })
 
     # The sidebar settings an export describes. Read live here; a copy is taken when a fit
     # starts (pending_fit) and kept with a successful fit (last_fit_settings).
@@ -662,7 +677,9 @@ navpanel_server <- function(id, sidebar_reactives, fit_task) {
         collapse_info = tryCatch(
           sidebar_reactives$collapse_levels_reactive(), error = function(e) NULL
         ),
-        nlme_ctrl = tryCatch(sidebar_reactives$nlme_controls(), error = function(e) NULL)
+        nlme_ctrl = tryCatch(sidebar_reactives$nlme_controls(), error = function(e) NULL),
+        df_raw = tryCatch(sidebar_reactives$data_to_analyze_trigger(), error = function(e) NULL),
+        systematic_groups = systematic_group_vars()
       )
     }
 
@@ -923,6 +940,7 @@ navpanel_server <- function(id, sidebar_reactives, fit_task) {
 
         last_fit_df(p$df)
         last_fit_cov(p$cov_info)
+        last_fit_groups(p$settings$systematic_groups)
         last_fit_settings(p$settings)
         last_fit(model_fit)
         fit_generation(fit_generation() + 1L)
@@ -1896,25 +1914,23 @@ navpanel_server <- function(id, sidebar_reactives, fit_task) {
         }
 
         # --- Sheet 4: Systematic Criteria (with groupings if selected) ---
-        df_raw <- tryCatch(
-          sidebar_reactives$data_to_analyze_trigger(),
-          error = function(e) NULL
+        # Data and columns of the fit, like the sheets above; the thresholds are options of
+        # the criteria and are read live. A failure here leaves the sheet out rather than
+        # aborting the whole download.
+        systematic_groups <- export_utils$export_source(
+          has_model, last_fit_groups() %||% character(0), systematic_group_vars()
         )
-        # Same inputs and preparation as the on-screen table; a failure here leaves the
-        # sheet out rather than aborting the whole download.
         systematic <- tryCatch(
-          systematic_utils$compute_systematic_criteria(
-            df_raw = df_raw,
-            id_col = sidebar_reactives$id_var(),
-            x_col = sidebar_reactives$x_var(),
-            y_col = sidebar_reactives$y_var(),
-            group_vars = systematic_group_vars(),
-            deltaq = input$deltaq %||% 0.025,
-            bounce = input$bounce %||% 0.10,
-            reversals = input$reversals %||% 0,
-            ncons0 = input$ncons0 %||% 2,
-            prepare_fn = mixed_effects_demand_utils$prepare_systematic_input
-          ),
+          do.call(systematic_utils$compute_systematic_criteria, c(
+            export_utils$systematic_source(settings, systematic_groups),
+            list(
+              deltaq = input$deltaq %||% 0.025,
+              bounce = input$bounce %||% 0.10,
+              reversals = input$reversals %||% 0,
+              ncons0 = input$ncons0 %||% 2,
+              prepare_fn = mixed_effects_demand_utils$prepare_systematic_input
+            )
+          )),
           error = function(e) NULL
         )
         export_utils$write_data_sheet(

@@ -63,6 +63,8 @@ describe("fit_demand_grouped with braces in a group label", {
     )
 
     expect_identical(result$failed_groups, "{zz}")
-    expect_true(any(grepl("{zz}", lines, fixed = TRUE)))
+    # the label is the user's: the log says how many groups failed, not which
+    expect_true(any(grepl("1 of 2 groups failed to fit", lines, fixed = TRUE)))
+    expect_false(any(grepl("{zz}", lines, fixed = TRUE)))
   })
 })

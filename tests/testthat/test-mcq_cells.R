@@ -81,3 +81,41 @@ describe("check_data() on 27-Item MCQ responses", {
     expect_identical(validate$reason_code(res), "mcq_wide_blank_subjectid")
   })
 })
+
+describe("check_data() and the question numbers of a long MCQ file", {
+  long <- function(questionid) {
+    data.frame(subjectid = "s1", questionid = questionid, response = 0)
+  }
+
+  it("rejects a question answered twice, quoting the participant", {
+    res <- validate$check_data(long(c(1:26, 26)), type = "discounting")
+    expect_identical(validate$reason_code(res), "mcq_repeated_question")
+    expect_match(res, '"s1" (question 26)', fixed = TRUE)
+  })
+
+  it("sees 1 and 01 as the same question", {
+    res <- validate$check_data(long(c("01", "1", 2:26)), type = "discounting")
+    expect_identical(validate$reason_code(res), "mcq_repeated_question")
+  })
+
+  it("rejects a question number outside 1 to 27, a fraction, text or a blank", {
+    for (bad in c("0", "28", "1.5", "memo", NA)) {
+      res <- validate$check_data(long(c(1:26, bad)), type = "discounting")
+      expect_identical(validate$reason_code(res), "mcq_question_number")
+    }
+  })
+
+  it("accepts 1 to 27 as numbers, text or with leading zeros, for several participants", {
+    two <- rbind(long(1:27), transform(long(27:1), subjectid = "s2"))
+    expect_true(validate$check_data(two, type = "discounting"))
+    expect_true(validate$check_data(long(sprintf("%02d", 1:27)), type = "discounting"))
+  })
+})
+
+describe("check_data() and an MCQ response that only prints as 1", {
+  it("rejects it, as the scorer would", {
+    dat <- data.frame(subjectid = "s1", questionid = 1:27, response = 1.000000000000001)
+    res <- validate$check_data(dat, type = "discounting")
+    expect_identical(validate$reason_code(res), "mcq_response_not_0_or_1")
+  })
+})

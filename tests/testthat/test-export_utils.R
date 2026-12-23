@@ -525,3 +525,24 @@ describe("export_source", {
     expect_identical(export_utils$export_source(TRUE, NULL, live), live)
   })
 })
+
+# The systematic sheet used the sidebar while the other sheets used the fit: after a change
+# of Y without a new fit, one workbook described two analyses.
+describe("systematic_source", {
+  settings <- list(
+    df_raw = data.frame(id = 1, x = 1, y = 2, y_ll4 = 0.5), id_var = "id", x_var = "x",
+    y_var = "y", factors = c("drug", "None")
+  )
+
+  it("takes data and columns from the exported settings", {
+    out <- export_utils$systematic_source(settings, group_by = NULL)
+    expect_identical(out$df_raw, settings$df_raw)
+    expect_identical(out[c("id_col", "x_col", "y_col")], list(id_col = "id", x_col = "x", y_col = "y"))
+    expect_length(out$group_vars, 0L)
+  })
+
+  it("groups only by factors of the exported settings", {
+    out <- export_utils$systematic_source(settings, group_by = c("drug", "dose", "None"))
+    expect_identical(out$group_vars, "drug")
+  })
+})

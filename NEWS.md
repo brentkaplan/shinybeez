@@ -24,12 +24,19 @@
   decimal points, and cells such as `1-2`, `<1` or a date are now rejected at
   upload with a message naming the cell. Before, `7,5` was read as 75, `1,234`
   as 1234 and `1-2` as 1, with no warning. Remove thousands separators before
-  uploading.
+  uploading. `1,234.50` and `1,234,567` can only be grouped numbers and are still
+  read as such.
+- **Accounting negatives are rejected** — `(3)` and `3-` in a number column are
+  rejected at upload. Before, they were read as 3.
 - **Long demand and indifference-point files are cell-checked** — a cell that
   does not hold exactly one number is rejected at upload, as in wide files.
   Before, it became missing or was read from its first digits. A cell with one
   number and a unit or currency (`6 drinks`, `$0.50`) is read as that number,
-  and the upload says how many cells were read this way.
+  and the upload says how many cells were read this way. Leave a missing value
+  empty or write `NA`; `.` and `n/a` are rejected.
+- **Within-subject demand files need two prices per group** — when an id appears
+  in more than one group, each of its groups needs at least two distinct prices,
+  because each is its own curve. The upload names the id and the group.
 - **Mixed-effects demand files are cell-checked** — a cell in `x`, `y` or
   `y_ll4` that is not a plain number (`1,234`, `n/a`, `6 drinks`) is rejected at
   upload with a message naming the column and the cell. Before, only the column
@@ -40,12 +47,17 @@
   warning, and a text cell stopped the scoring with a raw error.
 - **27-Item MCQ files** — a file in which a participant answers the same
   question twice, or a question number outside 1–27, is rejected at upload.
+- **Repeated delays in the systematic criteria** — when an id has more than one
+  indifference point at a delay, the Systematic Criteria table is not computed and
+  a message names the id and the delay. Before, the criteria compared the repeated
+  points with each other. Regression accepts such files as before.
 - **27-Item MCQ proportion plot with missing responses** — the proportion of
   smaller-sooner choices at each k rank is taken over the items a participant
   answered. Before, a missing response was counted as a larger-later choice, so
   the proportions were too low. A participant who answered none of a rank's 3
-  items is left out of that rank's average. Files with no missing responses,
-  and files scored with imputation that fills every response, are unaffected.
+  items is left out of that rank's average. The plot also changes for files with
+  several participants and no missing responses; see "Mean proportion of
+  smaller-sooner choices" under Bug Fixes.
 
 ## Bug Fixes
 
@@ -54,7 +66,11 @@
 - A text cell far down a long column no longer turns into a missing value
   because the column type was guessed from the first rows.
 - In a semicolon file, id and group labels are left as typed, as in comma and
-  tab files. Before, an id `01,5` was read as the number 1.5.
+  tab files. Before, an id `01,5` was read as the number 1.5, and ids `001` and
+  `1` became one participant. Whole-number ids too long to store exactly (16 digits
+  or more) are kept as text in every file type.
+- A minus sign typed by a word processor (`−3`) is read as a minus. Before, the
+  cell became a missing value.
 - In the wide-to-long mapper, a response with one number and a unit
   (`6 drinks`) is read as that number, and the preview reports how many
   responses were read from text and how many were dropped.
@@ -66,6 +82,8 @@
   are now sorted by participant and question before scoring.
 - **Mean proportion of smaller-sooner choices** — now computed per participant
   and then averaged. Before, all participants were scored as one.
+- **MCQ question ids with leading zeros** (`01` to `27`) are read as question
+  numbers. Before, the proportion plot was wrong for such files.
 - **Systematic criteria** — the result no longer depends on the row order of
   the file; delays are sorted within each participant first.
 - **Regression table** — estimates, standard errors, confidence limits,
@@ -95,8 +113,10 @@
   data or the covariate changes, and keeps a typed value otherwise. The default
   is the covariate's mean to three decimal places, or to four significant
   digits when the mean is below 1: a mean of 0.00068 used to show as 0.001.
-- **Export All** writes the settings, data and descriptives of the fitted
-  model, not whatever the sidebar shows at the time of export. Its summary
+- **Export All** writes the settings, data, descriptives and systematic criteria
+  of the fitted model, not whatever the sidebar shows at the time of export. The
+  systematic criteria are grouped by the selected factors even when their tab was
+  never opened; before, the levels of a within-subject factor were pooled. Its summary
   sheet reports the app's version; it used to say 1.0.0.
 - **Optimizer presets** — Balanced and Faster show a tolerance of 1e-4, the
   value the fit actually used; typed control values are held to the same
@@ -113,8 +133,15 @@
   `TELEMETRY_ANONYMIZE`) accept `1/true/yes/on` and `0/false/no/off` in any
   case. Before, `1` and `yes` were read as missing. Any other value keeps the
   variable's default and is reported in the startup log.
-- **CI** — the Docker image is smoke-tested before it is pushed. Before, a
-  release run pushed `:latest` first.
+- **CI** — the Docker image is smoke-tested before it is pushed, and the tested
+  image itself is pushed and deployed, by digest. Before, a release run pushed
+  `:latest` first. The production deploy downloads the image before it checks that
+  nobody is connected, so the restart follows the check at once, and returns to the
+  previous image when ShinyProxy does not come up.
+- **Error log** — participant ids and cell values quoted in an error message are
+  removed before the message is written to the log or to telemetry, and group labels
+  are no longer logged when a group fails to fit. The message on screen still shows
+  them.
 - **beezdiscounting** is pinned to GitHub commit `c616b4f` (0.4.0.9000) in
   place of CRAN 0.3.2. That version sorts by delay in `check_unsystematic()`
   and aligns imputed MCQ responses by question id; the app sorted before both
