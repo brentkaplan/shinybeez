@@ -80,6 +80,10 @@
   decimal place when the other rows are not.
 - **Legend title** — the legend of a grouped plot is titled "group" on the
   first fit. Before, it had no title until the plot was updated.
+- **Grouping box with ungrouped data** — the Descriptives, Empirical Measures
+  and Systematic Criteria tables show one short message when the box is checked
+  but the data has no `group` column. Before, each table left its own error on
+  screen until it was closed.
 - The plot's download and resize handlers are set up once per session instead
   of once per fit, plot update and colour-mode change.
 

@@ -92,10 +92,29 @@ server <- function(id, isgroup = NULL, data_r) {
     # Create session-specific logger
     session_logger <- logging_utils$create_session_logger(session)
 
+    # TRUE when the grouping box is on but the data has no group column. Tells the
+    # user why the tables are empty; the caller must return() before computing.
+    # The fixed notification id keeps one message on screen for all three tables.
+    group_column_missing <- function() {
+      if (!isTRUE(isgroup()) || "group" %in% colnames(data_r$data_d)) {
+        return(FALSE)
+      }
+      shiny$showNotification(
+        "You have selected to group the data but there is no 'group' column in the data.",
+        type = "error",
+        duration = 10,
+        id = "demand_group_column_missing"
+      )
+      TRUE
+    }
+
     # Lazy reactive: only computes when the Descriptives tab is viewed
     descriptives_r <- shiny$reactive({
       shiny$req(session$userData$data$demand)
       shiny$req(data_r$data_d)
+      if (group_column_missing()) {
+        return(NULL)
+      }
       session_logger$info("Computing demand descriptives", "data_processing")
       shiny$withProgress(message = "Computing descriptives...", {
         tryCatch(
@@ -115,6 +134,9 @@ server <- function(id, isgroup = NULL, data_r) {
     empirical_r <- shiny$reactive({
       shiny$req(session$userData$data$demand)
       shiny$req(data_r$data_d)
+      if (group_column_missing()) {
+        return(NULL)
+      }
       session_logger$info(
         paste0("Computing empirical measures, grouped = ", isgroup()),
         "data_processing"
@@ -150,6 +172,9 @@ server <- function(id, isgroup = NULL, data_r) {
         input$reversals,
         input$ncons0
       )
+      if (group_column_missing()) {
+        return(NULL)
+      }
       session_logger$info("Computing systematic criteria", "data_processing")
       shiny$withProgress(message = "Computing systematic criteria...", {
         tryCatch(
