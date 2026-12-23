@@ -137,17 +137,22 @@ decorated_point <- paste0(
   number_start, "(?:[0-9]+\\.[0-9]+|(?<![A-Za-z.])\\.[0-9]+)(?![0-9.,])"
 )
 
-# Whether a column has a cell that starts with a number holding grouping commas. The same
-# number inside a sentence ("Population 1,234,567") says nothing about the number columns.
+# Only a column with a digit in every filled cell is evidence about how numbers are written:
+# "Pop. 1,234,567" in a comments column says nothing about the number columns.
+holds_numbers <- function(v) all(grepl("[0-9]", v[!is.na(v) & nzchar(trimws(v))]))
+
+# Whether a number column has a cell that starts with a number holding grouping commas.
 shows_grouping <- function(v) {
-  any(has_grouped_number(v) & grepl(paste0(number_start, "[0-9]"), v, perl = TRUE))
+  holds_numbers(v) &&
+    any(has_grouped_number(v) & grepl(paste0(number_start, "[0-9]"), v, perl = TRUE))
 }
 
 # Whether the measurement columns write any number with a decimal point. `text` is the
 # file read as text: type guessing turns "1.0" into 1 and would hide the point.
 uses_decimal_point <- function(text) {
   in_column <- vapply(text, function(v) {
-    any(grepl(point_number, v, perl = TRUE) | grepl(decorated_point, v, perl = TRUE))
+    any(grepl(point_number, v, perl = TRUE)) ||
+      (holds_numbers(v) && any(grepl(decorated_point, v, perl = TRUE)))
   }, logical(1))
   any(in_column) || any(grepl(point_header, names(text), perl = TRUE))
 }

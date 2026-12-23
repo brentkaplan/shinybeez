@@ -332,7 +332,9 @@ describe("quote_value", {
 
 describe("parse_single_number and accounting negatives with a trailing or spelled currency", {
   it("refuses them", {
-    cells <- c("(3.50\u20ac)", "(USD 3)", "(3 USD)", "EUR (3)", "( $ 3 )")
+    cells <- c(
+      "(3.50\u20ac)", "(USD 3)", "(3 USD)", "EUR (3)", "( $ 3 )", "(Rs. 3)", "Rp (3)", "(3 kr)"
+    )
     expect_identical(validate$parse_single_number(cells), rep(NA_real_, length(cells)))
   })
 })
@@ -340,8 +342,9 @@ describe("parse_single_number and accounting negatives with a trailing or spelle
 describe("parse_single_number and a currency it has no name for", {
   it("reads the sign, or refuses the cell, but never drops the sign", {
     expect_equal(validate$parse_single_number(c("-NT$3", "\u2212S$ 2.50", "-\u20ba4")), c(-3, -2.5, -4))
-    cells <- c("-Rp 3", "(NT$3)", "(\u20ba3)", "(3\u20ba)")
+    cells <- c("-Lt 3", "(NT$3)", "(\u20ba3)", "(3\u20ba)")
     expect_identical(validate$parse_single_number(cells), rep(NA_real_, length(cells)))
     expect_equal(validate$parse_single_number(c("NT$3", "Rp 3", "\u20ba3")), c(3, 3, 3))
+    expect_equal(validate$parse_single_number("-Rp 3"), -3)
   })
 })

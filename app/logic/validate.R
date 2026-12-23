@@ -376,7 +376,7 @@ typographic_minus <- "[\u2212\ufe63\uff0d\u2013]"
 # A currency beside a number, as a case-insensitive pattern: $, US$, USD, any other symbol
 currency_sign <- paste0(
   "(?:[a-z]{0,3}\\$|[^0-9a-z\\s()]+|",
-  "\\b(?:usd|eur|gbp|cad|aud|nzd|jpy|cny|chf|sek|nok|dkk|inr|brl|mxn)\\b)"
+  "\\b(?:usd|eur|gbp|cad|aud|nzd|jpy|cny|chf|sek|nok|dkk|inr|brl|mxn|idr|zar|rs|rp|kr)\\b\\.?)"
 )
 # The text before a negative number: "-", "-$", "- R$".
 opens_negative <- paste0("(?i)-(?:[^0-9A-Za-z]*|\\s*", currency_sign, "\\s*)$")

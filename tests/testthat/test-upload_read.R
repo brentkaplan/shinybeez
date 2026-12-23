@@ -540,3 +540,18 @@ describe("read_upload() and proof from a cell with any short currency prefix", {
     expect_identical(dat$x, c("1,234", "NT$0.50"))
   })
 })
+
+describe("read_upload() and an abbreviation before a number in a comments column", {
+  it("still reads the decimal commas of the number columns", {
+    for (note in c("Pop. 1,234,567", "ver. 2.5 used")) {
+      dat <- upload_read$read_upload(write_upload(c(
+        "id;x;y;notes", paste0("P;1;7,5;", note), "P;2;3,5;Control"
+      )), "csv")
+      expect_identical(dat$y, c(7.5, 3.5))
+      dat <- upload_read$read_upload(write_upload(c(
+        "id,x,y,notes", paste0('P,1,"7,5","', note, '"'), 'P,2,"3,5",Control'
+      )), "csv")
+      expect_identical(dat$y, c(7.5, 3.5))
+    }
+  })
+})
