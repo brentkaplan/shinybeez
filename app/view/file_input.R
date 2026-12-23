@@ -96,6 +96,14 @@ server <- function(id, type = "demand") {
     # store, telemetry, notify. Shared by the direct path and the mapper path so
     # storage and telemetry happen exactly once per accepted upload.
     finish_standard <- function(tmp, meta, reshaped = FALSE) {
+      # A long file's "6 drinks" or "$0.50" is read as its number: say so, as the reshape
+      # form does in its preview. The mixed-effects check accepts plain numbers only.
+      if (!reshaped && type != "mixed_effects_demand") {
+        text_notice <- validate$text_number_notice(validate$text_number_cells(tmp))
+        if (!is.null(text_notice)) {
+          shiny$showNotification(text_notice, type = "warning", duration = 15)
+        }
+      }
       na_result <- validate$remove_na_rows(tmp)
       tmp <- na_result$data
       if (type == "discounting") {
@@ -216,10 +224,13 @@ server <- function(id, type = "demand") {
       paste("Data are not in the correct format. Please refer to the documentation.", reason)
     }
 
-    # A cell-level problem cannot be mapped away: the mapper's parse_cells() reads text
-    # through readr::parse_number(), which turns "7,5" into 75 and a text cell into NA.
-    # The user has to fix the cell, so no mapping is offered for these codes.
-    mapper_cannot_help <- c("wide_ip_nonnumeric_cells", "wide_demand_nonnumeric_cells")
+    # A cell-level problem cannot be mapped away: the file already has the right columns,
+    # and the mapper would only drop the cell it cannot read. The user has to fix the cell,
+    # so no mapping is offered for these codes.
+    mapper_cannot_help <- c(
+      "wide_ip_nonnumeric_cells", "wide_demand_nonnumeric_cells",
+      "long_demand_nonnumeric_cells", "long_ip_nonnumeric_cells", "me_nonnumeric_cells"
+    )
 
     # A rejected frame opens the mapper unless it carries a fixed-schema marker or a
     # problem the mapper cannot help with.
@@ -281,6 +292,11 @@ server <- function(id, type = "demand") {
         )
         notify_error("Unable to read the uploaded file. Please ensure it is a valid CSV or TSV file.")
         return()
+      }
+      # Commas read as decimal marks change the numbers analysed: always say so.
+      comma_notice <- upload_read$decimal_comma_notice(tmp)
+      if (!is.null(comma_notice)) {
+        shiny$showNotification(comma_notice, type = "warning", duration = 15)
       }
       # A header-only file has nothing to validate or reshape: obliterate_empty_cols()
       # would strip every column (all sums equal nrow == 0) and the mapper would open empty.

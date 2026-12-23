@@ -32,6 +32,18 @@ describe("build_summary_sheet", {
     expect_true(any(grepl("Equation", result$Item)))
   })
 
+  # The summary sheet said "1.0.0" in every release: the default and the caller both
+  # hard-coded it.
+  it("reports the running app version when none is given", {
+    result <- export_utils$build_summary_sheet(list(equation = "zben"))
+    news_version <- sub(
+      "^# shinybeez ([0-9.]+).*$", "\\1",
+      grep("^# shinybeez ", readLines(file.path(project_root, "NEWS.md")), value = TRUE)[1]
+    )
+    expect_true(any(grepl(news_version, result$Value, fixed = TRUE)))
+    expect_false(any(grepl("1.0.0", result$Value, fixed = TRUE)))
+  })
+
   it("handles NULL settings gracefully", {
     settings <- list(
       equation = NULL,
@@ -490,5 +502,47 @@ describe("write_model_summary_sheet", {
     expect_no_error(openxlsx$saveWorkbook(wb, tmp, overwrite = TRUE))
     expect_true(file.exists(tmp))
     unlink(tmp)
+  })
+})
+
+# Export All describes a fitted model. Its settings and data must be the ones the fit ran
+# with; the sidebar can be changed afterwards without re-running, and reading it live put
+# the new settings beside the old model's estimates.
+describe("export_source", {
+  fitted <- list(equation = "zben", factors = "drug")
+  live <- list(equation = "simplified", factors = "dose")
+
+  it("uses what the fit ran with when there is a fitted model", {
+    expect_identical(export_utils$export_source(TRUE, fitted, live), fitted)
+  })
+
+  it("uses the current sidebar state when nothing has been fitted", {
+    expect_identical(export_utils$export_source(FALSE, fitted, live), live)
+    expect_identical(export_utils$export_source(FALSE, NULL, live), live)
+  })
+
+  it("falls back to the current state if a fitted model has no snapshot", {
+    expect_identical(export_utils$export_source(TRUE, NULL, live), live)
+  })
+})
+
+# The systematic sheet used the sidebar while the other sheets used the fit: after a change
+# of Y without a new fit, one workbook described two analyses.
+describe("systematic_source", {
+  settings <- list(
+    df_raw = data.frame(id = 1, x = 1, y = 2, y_ll4 = 0.5), id_var = "id", x_var = "x",
+    y_var = "y", factors = c("drug", "None")
+  )
+
+  it("takes data and columns from the exported settings", {
+    out <- export_utils$systematic_source(settings, group_by = NULL)
+    expect_identical(out$df_raw, settings$df_raw)
+    expect_identical(out[c("id_col", "x_col", "y_col")], list(id_col = "id", x_col = "x", y_col = "y"))
+    expect_length(out$group_vars, 0L)
+  })
+
+  it("groups only by factors of the exported settings", {
+    out <- export_utils$systematic_source(settings, group_by = c("drug", "dose", "None"))
+    expect_identical(out$group_vars, "drug")
   })
 })

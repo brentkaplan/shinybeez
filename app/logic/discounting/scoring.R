@@ -3,8 +3,13 @@
 #' Pure functions for scoring the 27-Item MCQ and formatting results.
 
 box::use(
-  beezdiscounting[score_mcq27, summarize_mcq],
+  beezdiscounting[prop_ss, score_mcq27, summarize_mcq],
   dplyr,
+  ggplot2,
+)
+
+box::use(
+  app / logic / validate[check_mcq_questions, mcq_question_number, quote_value],
 )
 
 # The only methods beezdiscounting accepts (mcq.R:27-28). Anything else — an empty string
@@ -59,16 +64,19 @@ check_mcq_item_counts <- function(data) {
 
   counts <- table(data$subjectid)
   short <- counts[counts != 27]
-  if (length(short) == 0L) {
-    return(invisible(TRUE))
+  if (length(short) > 0L) {
+    detail <- paste0(
+      "Subject ", quote_value(names(short)), " has ", as.integer(short),
+      " of the 27 required MCQ items",
+      collapse = "; "
+    )
+    stop(detail, ". Each subject must have exactly 27 items.", call. = FALSE)
   }
 
-  detail <- paste0(
-    "Subject ", names(short), " has ", as.integer(short),
-    " of the 27 required MCQ items",
-    collapse = "; "
-  )
-  stop(detail, ". Each subject must have exactly 27 items.", call. = FALSE)
+  # The upload runs this check too; it is repeated here for data that came another way.
+  chk <- check_mcq_questions(data)
+  if (is.character(chk)) stop(chk, call. = FALSE)
+  invisible(TRUE)
 }
 
 #' Resolve imputation settings from UI input
@@ -130,6 +138,18 @@ friendly_discounting_error <- function(msg) {
     list(
       pattern = "Response length not equal to 27",
       friendly = "MCQ data must contain exactly 27 items per participant. Please check your data."
+    ),
+    list(
+      # nlsLM runs its optimiser, then raises this when the gradient at the estimate it returns
+      # has rank 0. Seen with indifference points flat at 1, and with delays so large that the
+      # Exponential equation is 0 at every delay.
+      pattern = "singular gradient",
+      friendly = paste(
+        "The selected equation could not be fit to these data.",
+        "Try the other equation or a different analysis type.",
+        "This can happen when the indifference points show no discounting across delays,",
+        "or when delay values are very large (for example, delays in minutes rather than days)."
+      )
     )
   )
 
@@ -172,6 +192,15 @@ score_and_format_mcq <- function(data, imputation = "none", trans = "none") {
 
   imp <- resolve_imputation(imputation)
 
+  # score_mcq27() returns its imputed responses in question order but attaches them to
+  # the rows as uploaded, so questions listed out of order came back with other
+  # questions' answers. Put each participant's questions in numeric order first;
+  # participants keep the order they were uploaded in.
+  # As numbers: the scorer orders a factor by its codes and text as text ("1", "10", "11"),
+  # and "01" matches no question of its k table.
+  data$questionid <- mcq_question_number(data$questionid)
+  data <- data[order(match(data$subjectid, unique(data$subjectid)), data$questionid), ]
+
   calc_results <- score_mcq27(
     data,
     impute_method = imp$impute_method,
@@ -185,4 +214,75 @@ score_and_format_mcq <- function(data, imputation = "none", trans = "none") {
     data = calc_results$data,
     summary = summarize_mcq(calc_results$results)
   )
+}
+
+#' Mean proportion of smaller-sooner choices at each k rank, across participants
+#'
+#' beezdiscounting::prop_ss() scores one participant: given several it keeps 27 rows in
+#' total, not 27 per participant. Score each participant on their own, then average the
+#' participants at each k rank.
+#'
+#' A participant's proportion at a k rank is NA when they answered none of its items;
+#' those participants are left out of that rank's average. A rank nobody answered is NA.
+#'
+#' @param data Data frame with subjectid, questionid, response (27 rows per participant)
+#' @return Tibble with k_rank and prop_ss (2 dp), classed `prop_ss_output` for plot()
+#' @export
+mean_prop_ss <- function(data) {
+  # prop_ss() looks questions up by number: "01" matched none and got a k rank of NA
+  data$questionid <- mcq_question_number(data$questionid)
+  # prop_ss() warns once per participant with a missing response. The app tells the user
+  # about missing MCQ data itself, once, so that warning is dropped; any other is kept.
+  per_participant <- withCallingHandlers(
+    lapply(split(data, data$subjectid, drop = TRUE), prop_ss),
+    warning = function(w) {
+      if (grepl("Missing data found and ignored", conditionMessage(w), fixed = TRUE)) {
+        invokeRestart("muffleWarning")
+      }
+    }
+  )
+
+  out <- dplyr$bind_rows(per_participant) |>
+    dplyr$group_by(k_rank) |>
+    dplyr$summarise(prop_ss = mean_of_answered(exact_thirds(prop_ss)), .groups = "drop")
+
+  class(out) <- class(per_participant[[1]])
+  out
+}
+
+#' Plot of the mean proportion of smaller-sooner choices at each k rank
+#'
+#' beezdiscounting 0.4.0.9000's plot method labels every x tick NA (it indexes its label
+#' vector by the k values). The labels are set here from the k values plotted.
+#'
+#' @param data Data frame with subjectid, questionid, response (27 rows per participant)
+#' @return A ggplot
+#' @export
+plot_mean_prop_ss <- function(data) {
+  out <- mean_prop_ss(data)
+  k_labels <- vapply(
+    sort(unique(out$k_rank)),
+    format,
+    character(1),
+    scientific = FALSE,
+    drop0trailing = TRUE
+  )
+  # Replacing the x scale that plot() added makes ggplot2 say so; nothing to report.
+  suppressMessages(plot(out) + ggplot2$scale_x_discrete(labels = k_labels))
+}
+
+# prop_ss() rounds to 2 dp, so 1/3 and 2/3 arrive as 0.33 and 0.67. Restore those two
+# before averaging, so the mean is rounded once. A participant who answered 1 or 2 of a
+# rank's 3 items gives 0, 0.5 or 1, which are exact already.
+exact_thirds <- function(x) {
+  x[!is.na(x) & x == 0.33] <- 1 / 3
+  x[!is.na(x) & x == 0.67] <- 2 / 3
+  x
+}
+
+mean_of_answered <- function(x) {
+  if (all(is.na(x))) {
+    return(NA_real_)
+  }
+  round(mean(x, na.rm = TRUE), 2)
 }

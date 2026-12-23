@@ -37,7 +37,7 @@ mcq_long <- function(n_subjects = 2) {
   data.frame(
     subjectid = rep(seq_len(n_subjects), each = 27),
     questionid = rep(1:27, n_subjects),
-    response = rep(c(1L, 2L), length.out = 27 * n_subjects)
+    response = rep(c(1L, 0L), length.out = 27 * n_subjects)
   )
 }
 
@@ -101,6 +101,14 @@ describe("friendly_discounting_error", {
     expect_match(msg, "Invalid imputation method", fixed = TRUE)
   })
 
+  it("translates the singular-gradient message from a failed regression fit", {
+    msg <- scoring$friendly_discounting_error(
+      "singular gradient matrix at initial parameter estimates"
+    )
+    expect_match(msg, "could not be fit", fixed = TRUE)
+    expect_no_match(msg, "An error occurred during scoring", fixed = TRUE)
+  })
+
   it("still falls back for genuinely unknown errors", {
     msg <- scoring$friendly_discounting_error("something completely unknown")
     expect_match(msg, "An error occurred during scoring", fixed = TRUE)
@@ -115,7 +123,7 @@ describe("score_and_format_mcq", {
 
     expect_error(
       scoring$score_and_format_mcq(short),
-      "Subject 1 has 26 of the 27 required MCQ items",
+      "Subject \"1\" has 26 of the 27 required MCQ items",
       fixed = TRUE
     )
   })
@@ -125,8 +133,8 @@ describe("score_and_format_mcq", {
     short <- short[-c(1, 28), ] # subjects 1 and 2 each lose an item
 
     err <- expect_error(scoring$score_and_format_mcq(short))
-    expect_match(conditionMessage(err), "Subject 1", fixed = TRUE)
-    expect_match(conditionMessage(err), "Subject 2", fixed = TRUE)
+    expect_match(conditionMessage(err), "Subject \"1\"", fixed = TRUE)
+    expect_match(conditionMessage(err), "Subject \"2\"", fixed = TRUE)
   })
 
   it("scores a complete 27-item dataset", {
@@ -201,5 +209,51 @@ describe("check_mcq_item_counts - shape guards", {
   it("translates a residual empty-data abort", {
     msg <- scoring$friendly_discounting_error("replacement has 1 row, data has 0")
     expect_false(grepl("An error occurred during scoring", msg, fixed = TRUE))
+  })
+})
+
+# 27 rows is not 27 questions. A participant whose file repeats one question and omits
+# another passed the row count, and the scorer returned NA or a k from the wrong items.
+describe("score_and_format_mcq - one row per question", {
+  mcq_rows <- function(questionid, subjectid = "s1") {
+    data.frame(subjectid = subjectid, questionid = questionid, response = 0)
+  }
+
+  it("rejects a participant with a repeated question, naming the participant and question", {
+    dat <- mcq_rows(c(1:26, 26))
+    expect_error(scoring$score_and_format_mcq(dat), "s1", fixed = TRUE)
+    expect_error(scoring$score_and_format_mcq(dat), "26", fixed = TRUE)
+    expect_error(scoring$score_and_format_mcq(dat), "more than once", fixed = TRUE)
+  })
+
+  it("rejects question numbers outside 1 to 27", {
+    expect_error(scoring$score_and_format_mcq(mcq_rows(c(1:26, 28))), "1 to 27", fixed = TRUE)
+    expect_error(scoring$score_and_format_mcq(mcq_rows(c(0:26))), "1 to 27", fixed = TRUE)
+  })
+
+  it("accepts questions 1 to 27 in any order, as numbers or text", {
+    expect_no_error(suppressWarnings(scoring$score_and_format_mcq(mcq_rows(27:1))))
+    shuffled <- mcq_rows(as.character(c(14:27, 1:13)))
+    expect_no_error(suppressWarnings(scoring$score_and_format_mcq(shuffled)))
+  })
+})
+
+# "01" to "27" passed every check, but joined to no question of the k table, so the
+# proportion at the lowest k was wrong and a rank without a k appeared.
+describe("MCQ question ids with leading zeros", {
+  padded <- data.frame(
+    subjectid = "s1", questionid = sprintf("%02d", 1:27), response = c(0, rep(1, 26))
+  )
+  plain <- transform(padded, questionid = 1:27)
+
+  it("gives the same proportions as plain question numbers", {
+    expect_equal(scoring$mean_prop_ss(padded), scoring$mean_prop_ss(plain))
+    expect_equal(scoring$mean_prop_ss(padded)$prop_ss[1], 0.33)
+  })
+
+  it("gives the same scores as plain question numbers", {
+    expect_equal(
+      scoring$score_and_format_mcq(padded)$results, scoring$score_and_format_mcq(plain)$results
+    )
   })
 })

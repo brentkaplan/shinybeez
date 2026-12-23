@@ -3,10 +3,13 @@ box::use(
   beezdemand[pivot_demand_data],
   beezdiscounting,
   dplyr,
-  readr,
   tidyr,
   stats,
   utils
+)
+
+box::use(
+  app / logic / demand / id_keys[ids_spanning_groups],
 )
 
 #' A rejection message with a stable machine-readable code
@@ -128,7 +131,7 @@ check_price_headers <- function(dat) {
     return(coded(
       "unparsable_price_headers",
       "The column names are not numeric. Could not parse these price headers: ",
-      paste0("\"", bad, "\"", collapse = ", "), "."
+      paste(quote_value(bad), collapse = ", "), "."
     ))
   }
 
@@ -137,7 +140,7 @@ check_price_headers <- function(dat) {
     return(coded(
       "duplicate_price_headers",
       "Duplicate price columns. These headers all resolve to the same price: ",
-      paste0("\"", headers[parsed %in% dupes], "\"", collapse = ", "),
+      paste(quote_value(headers[parsed %in% dupes]), collapse = ", "),
       ". Please give each price a single column."
     ))
   }
@@ -170,6 +173,9 @@ check_demand_data <- function(dat) {
     if (is.character(chk)) return(chk)
     chk <- check_wide_demand_cells(dat)
     if (is.character(chk)) return(chk)
+  } else {
+    chk <- check_long_cells(dat, "long_demand_nonnumeric_cells", "Long demand data")
+    if (is.character(chk)) return(chk)
   }
   TRUE
 }
@@ -201,18 +207,27 @@ check_demand_sufficiency <- function(dat) {
   # two raw strings but one price, and would otherwise be counted as two.
   prices <- dat$x
   if (!is.numeric(prices)) {
-    prices <- suppressWarnings(readr$parse_number(as.character(prices)))
+    prices <- parse_single_number(prices)
   }
-  distinct_prices <- tapply(
-    prices, dat$id, function(v) length(unique(v[!is.na(v)]))
-  )
-  short <- names(distinct_prices)[distinct_prices < 2]
+  # An id in several groups is analysed as one curve per group (id_keys.R), so each of its
+  # groups is counted on its own; every other id is counted as a whole.
+  id <- factor(dat$id)
+  spans <- as.character(id) %in% ids_spanning_groups(dat)
+  group <- if (any(spans)) factor(dat$group) else factor(rep("", nrow(dat)))
+  curve <- as.integer(id) * (nlevels(group) + 1) + ifelse(spans, as.integer(group), 0)
+  distinct_prices <- tapply(prices, curve, function(v) length(unique(v[!is.na(v)])))
+  short <- match(names(distinct_prices)[distinct_prices < 2], as.character(curve))
   if (length(short) > 0) {
+    named <- paste0(
+      quote_value(id[short]),
+      ifelse(spans[short], paste(" in group", quote_value(group[short])), "")
+    )
     return(coded(
       "insufficient_price_points",
       "After removing missing values these ids have fewer than two distinct ",
-      "price points: ", paste0("\"", short, "\"", collapse = ", "),
-      ". Each participant needs at least two price points to fit a demand curve."
+      "price points: ", paste(named, collapse = ", "),
+      ". Each participant needs at least two price points to fit a demand curve",
+      if (any(spans[short])) " in each of their groups", "."
     ))
   }
   TRUE
@@ -237,23 +252,24 @@ check_demand_duplicate_prices <- function(dat) {
   }
   prices <- dat$x
   if (!is.numeric(prices)) {
-    prices <- suppressWarnings(readr$parse_number(as.character(prices)))
+    prices <- parse_single_number(prices)
   }
   keep <- !is.na(prices)
   id <- as.character(dat$id)[keep]
   prices <- prices[keep]
-  key <- if ("group" %in% colnames(dat)) {
-    paste(id, as.character(dat$group)[keep], sep = "\r")
-  } else {
-    id
+  # id and group as two columns, never pasted: a pasted key is ambiguous when a label
+  # contains the separator.
+  key <- data.frame(id = id, price = prices, stringsAsFactors = FALSE)
+  if ("group" %in% colnames(dat)) {
+    key$group <- as.character(dat$group)[keep]
   }
-  dup <- duplicated(data.frame(key = key, price = prices))
+  dup <- duplicated(key)
   if (!any(dup)) {
     return(TRUE)
   }
   offenders <- unique(data.frame(id = id[dup], price = prices[dup], stringsAsFactors = FALSE))
   shown <- utils$head(offenders, 10L)
-  listed <- paste0("\"", shown$id, "\" at price ", shown$price, collapse = ", ")
+  listed <- paste0(quote_value(shown$id), " at price ", shown$price, collapse = ", ")
   more <- if (nrow(offenders) > nrow(shown)) {
     paste0(" (and ", nrow(offenders) - nrow(shown), " more)")
   } else {
@@ -292,7 +308,13 @@ check_mixed_effects_data <- function(dat) {
   )
   if (is.character(chk)) return(chk)
 
-  TRUE
+  # Plain numbers only, unlike the long demand file: the mixed-effects tab does not retype
+  # its upload, and the model reads these columns with as.numeric(), which makes "$0.50"
+  # or "6 drinks" missing. Other columns may hold labels and are left to the sidebar.
+  check_wide_cells(
+    dat, which(colnames(dat) %in% c("x", "y", "y_ll4")),
+    "me_nonnumeric_cells", "Mixed-effects demand data"
+  )
 }
 
 # A value column as text, per cell: factor labels (never codes), logical TRUE/FALSE as the
@@ -324,6 +346,91 @@ numeric_cells <- function(v) {
   suppressWarnings(as.numeric(cell_text(v)))
 }
 
+# A number whose commas can only be grouping marks: 1,234.50 or 1,234,567. 1,234 alone could
+# be a decimal comma and does not match.
+grouped_number <- paste0(
+  "(?<![0-9.,])[1-9][0-9]{0,2}(?:(?:,[0-9]{3})+\\.[0-9]*|(?:,[0-9]{3}){2,})(?![0-9.,])"
+)
+
+#' Whether each text holds a number whose commas can only be grouping marks
+#' @export
+has_grouped_number <- function(s) {
+  s <- as.character(s)
+  !is.na(s) & grepl(grouped_number, s, perl = TRUE)
+}
+
+#' Drop the grouping commas of such numbers and leave all other text as it is
+#' @export
+ungroup_numbers <- function(s) {
+  s <- as.character(s)
+  hit <- has_grouped_number(s)
+  found <- gregexpr(grouped_number, s[hit], perl = TRUE)
+  regmatches(s[hit], found) <- lapply(
+    regmatches(s[hit], found), function(token) gsub(",", "", token, fixed = TRUE)
+  )
+  s
+}
+
+# Minus signs a word processor types: minus sign, small and full-width hyphen-minus, en dash.
+typographic_minus <- "[\u2212\ufe63\uff0d\u2013]"
+# A currency beside a number, as a case-insensitive pattern: $, US$, USD, any other symbol
+currency_sign <- paste0(
+  "(?:[a-z]{0,3}\\$|[^0-9a-z\\s()]+|",
+  "\\b(?:usd|eur|gbp|cad|aud|nzd|jpy|cny|chf|sek|nok|dkk|inr|brl|mxn|idr|zar|rs|rp|kr)\\b\\.?)"
+)
+# The text before a negative number: "-", "-$", "- R$".
+opens_negative <- paste0("(?i)-(?:[^0-9A-Za-z]*|\\s*", currency_sign, "\\s*)$")
+# "(3)", "($3.00)" and "$(3)" are negative in accounting; "day (7)" is not.
+opens_accounting <- paste0(
+  "(?i)^\\s*(?:", currency_sign, "\\s*)?\\(\\s*(?:", currency_sign, "\\s*)?$"
+)
+closes_accounting <- paste0("(?i)^\\s*(?:", currency_sign, "\\s*)?\\)")
+
+#' Read each cell as a number when it holds exactly one
+#'
+#' For cells that may carry a unit or a currency: "6 drinks" is 6, "$0.50" is 0.5, "1e-1"
+#' is 0.1. A cell with two numbers in it is not guessed at: "7,5" (7.5 or 75?), "1,234",
+#' "1-2", a date. Nor is a comparison ("<1" is not 1), or a sign written after or around the
+#' number ("3-", "(3)"). `readr::parse_number()` read all of those as their leading number.
+#' A typographic minus is a minus, and "1,234.50" can only be 1234.5.
+#' @param v A column
+#' @return Numeric vector, NA where a cell is missing or is not exactly one number
+#' @export
+parse_single_number <- function(v) {
+  if (is.numeric(v)) return(as.numeric(v))
+  s <- ungroup_numbers(gsub(typographic_minus, "-", cell_text(v), perl = TRUE))
+  # A cell R takes whole as a number is that number: "0xFF" is 255, where picking out
+  # "the one number" would read 0.
+  out <- suppressWarnings(as.numeric(s))
+  number <- "(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
+  found <- gregexpr(number, s, perl = TRUE)
+  one <- !is.na(s) & is.na(out) &
+    vapply(found, function(m) sum(m > 0), integer(1)) == 1L &
+    !grepl("[<>\u2264\u2265~\u00b1]", s)
+  if (!any(one)) return(out)
+  tokens <- vapply(regmatches(s[one], found[one]), `[`, character(1), 1L)
+  start <- vapply(found[one], `[`, integer(1), 1L)
+  before <- substr(s[one], 1L, start - 1L)
+  after <- substring(s[one], start + nchar(tokens))
+  # a minus counts when only symbols or a currency sit between it and the number
+  negative <- grepl(opens_negative, before, perl = TRUE)
+  # ",5" is a decimal comma without its zero, not 5; "-Rp 3" may be negative
+  unclear <- (grepl("^\\s*-", before) & !negative) |
+    grepl(",\\s*$", before) | grepl("^\\s*-\\s*$", after) |
+    (grepl(opens_accounting, before, perl = TRUE) & grepl(closes_accounting, after, perl = TRUE))
+  out[one] <- ifelse(unclear, NA_real_, ifelse(negative, -1, 1) * as.numeric(tokens))
+  out
+}
+
+#' Cells of a price or delay column that cannot be read as one number
+#' @param v A column
+#' @return Character vector of the distinct offending cells
+unreadable_cells <- function(v) {
+  if (is.numeric(v)) return(character(0))
+  s <- cell_text(v)
+  unique(s[!is.na(s) & is.na(parse_single_number(v))])
+}
+
 #' Validate the value cells of a wide indifference-point frame
 #'
 #' 2026-10-27 (signatures 9fcff37e / a920a0a0 / 94eb3497): a single text cell made the upload
@@ -334,12 +441,14 @@ numeric_cells <- function(v) {
 #' @param cols Positions of the value columns
 #' @param code Reason code for the rejection
 #' @param label What the message calls this kind of file
+#' @param find_bad Function returning a column's offending cells
 #' @return TRUE or character error message naming each column and up to three of its cells
 check_wide_cells <- function(dat,
                              cols = seq_along(dat)[-1],
                              code = "wide_ip_nonnumeric_cells",
-                             label = "Wide indifference point data") {
-  bad <- lapply(dat[cols], nonnumeric_cells)
+                             label = "Wide indifference point data",
+                             find_bad = nonnumeric_cells) {
+  bad <- lapply(dat[cols], find_bad)
   bad <- bad[lengths(bad) > 0]
   if (length(bad) == 0) return(TRUE)
   detail <- paste0(
@@ -352,6 +461,52 @@ check_wide_cells <- function(dat,
     code,
     label, " must hold one number per cell. ", detail,
     " Use a decimal point and leave missing values empty."
+  )
+}
+
+#' Validate the x and y cells of a long id, x, y frame
+#'
+#' The wide files stop at upload on a cell that is not a number. A long file with the same
+#' cell used to pass: `retype_data()` then turned it into NA after the upload's missing-row
+#' check had run, so the response vanished without a word. Either column may carry a
+#' currency or unit ("$0.50", "6 drinks") but each cell must hold exactly one number, the
+#' rule the wide-to-long form applies to its response cells.
+#' @param dat Long frame with lowercased `x` and `y` columns
+#' @param code Reason code for the rejection
+#' @param label What the message calls this kind of file
+#' @return TRUE or character error message naming each column and up to three of its cells
+check_long_cells <- function(dat, code, label) {
+  check_wide_cells(
+    dat, match(c("x", "y"), colnames(dat)), code, label, find_bad = unreadable_cells
+  )
+}
+
+#' The x and y cells of a long frame that are text around a number
+#'
+#' "$0.50" and "6 drinks" are read as 0.5 and 6; the upload says so rather than changing a
+#' cell without a word.
+#' @param dat Long frame with `x` and `y` columns, as uploaded
+#' @return Character vector of those cells as typed, one per cell, x first
+#' @export
+text_number_cells <- function(dat) {
+  unlist(lapply(dat[intersect(c("x", "y"), colnames(dat))], function(v) {
+    if (is.numeric(v)) return(character(0))
+    s <- cell_text(v)
+    plain <- !is.na(suppressWarnings(as.numeric(s)))
+    s[!is.na(s) & !plain & !is.na(parse_single_number(v))]
+  }), use.names = FALSE) %||% character(0)
+}
+
+#' The notice for an upload whose cells were read from text around a number
+#' @param cells Result of `text_number_cells()`
+#' @return Character message, or NULL when there is nothing to report
+#' @export
+text_number_notice <- function(cells) {
+  if (length(cells) == 0) return(NULL)
+  sprintf(
+    "%d value%s read from text around a number (for example \"%s\" as %s).",
+    length(cells), if (length(cells) == 1) " was" else "s were",
+    cells[1], format(parse_single_number(cells[1]))
   )
 }
 
@@ -383,7 +538,7 @@ check_wide_discounting <- function(dat) {
     return(coded(
       "unparsable_delay_headers",
       "Wide indifference point data must have one numeric delay per column header. ",
-      "Could not parse: ", paste0("\"", bad, "\"", collapse = ", "), "."
+      "Could not parse: ", paste(quote_value(bad), collapse = ", "), "."
     ))
   }
   dupes <- unique(parsed[duplicated(parsed)])
@@ -391,7 +546,7 @@ check_wide_discounting <- function(dat) {
     return(coded(
       "duplicate_delay_headers",
       "Duplicate delay columns. These headers all resolve to the same delay: ",
-      paste0("\"", delay_headers[parsed %in% dupes], "\"", collapse = ", "),
+      paste(quote_value(delay_headers[parsed %in% dupes]), collapse = ", "),
       ". Please give each delay a single column."
     ))
   }
@@ -407,17 +562,25 @@ check_wide_discounting <- function(dat) {
   check_wide_cells(dat)
 }
 
-#' Quote a few values for a message
+#' Quote each value for a message
 #'
-#' Double quotes inside a value are dropped so that every quoted token is a clean `"..."`
-#' pair: `telemetry_schema$scrub_user_strings()` replaces each pair with an ellipsis before a
-#' reason is recorded, and a stray quote would leave a fragment of the user's value behind.
+#' A double quote inside a value is shown as a closing curly one, so that every quoted token
+#' is a clean `"..."` pair: `telemetry_schema$scrub_user_strings()` replaces each pair with an
+#' ellipsis before a message is recorded, and a stray quote would leave a fragment of the
+#' user's value behind.
+#' @param x Values to show
+#' @return Character vector, one quoted value each
+#' @export
+quote_value <- function(x) {
+  paste0("\"", gsub("\"", "\u201d", as.character(x), fixed = TRUE), "\"")
+}
+
+#' Quote a few values for a message (see `quote_value()`)
 #' @param x Values to show
 #' @param n How many to show before counting the rest
 #' @return A single string such as `"a", "b" (and 3 more)`
 quote_some <- function(x, n = 10L) {
-  x <- gsub("\"", "", as.character(x), fixed = TRUE)
-  shown <- paste0("\"", x[seq_len(min(n, length(x)))], "\"", collapse = ", ")
+  shown <- paste(quote_value(utils$head(x, n)), collapse = ", ")
   if (length(x) > n) shown <- paste0(shown, " (and ", length(x) - n, " more)")
   shown
 }
@@ -454,6 +617,81 @@ check_mcq_wide_ids <- function(dat) {
   TRUE
 }
 
+# Cells of an MCQ response column that are not 0, 1 or missing.
+not_binary_cells <- function(v) {
+  # compared as numbers: 1 + 1e-15 prints as "1"
+  if (is.numeric(v)) return(as.character(unique(v[!is.na(v) & !v %in% c(0, 1)])))
+  s <- cell_text(v)
+  s <- s[!is.na(s)]
+  unique(s[!suppressWarnings(as.numeric(s)) %in% c(0, 1)])
+}
+
+#' Validate the responses of a 27-Item MCQ frame: each is 0, 1 or missing
+#'
+#' The scorer sums responses, so a 2, a 0.5 or a -1 came back as a consistency above 1 or
+#' a different k with nothing said, and a text cell aborted later with a raw type error.
+#' @param dat Data frame with lowercased column names
+#' @param cols Positions of the response columns
+#' @return TRUE or character error message naming each column and up to three of its cells
+check_mcq_responses <- function(dat, cols) {
+  bad <- lapply(dat[cols], not_binary_cells)
+  bad <- bad[lengths(bad) > 0]
+  if (length(bad) == 0) return(TRUE)
+  coded(
+    "mcq_response_not_0_or_1",
+    "27-Item MCQ responses must be 0 (smaller-sooner), 1 (larger-later) or empty. ",
+    paste0(
+      "Column ", vapply(names(bad), quote_some, character(1)),
+      " has other values: ", vapply(bad, quote_some, character(1), n = 3L), ".",
+      collapse = " "
+    )
+  )
+}
+
+#' Validate the question numbers of a long 27-Item MCQ frame
+#'
+#' Used at upload and again before scoring: 27 rows is not 27 questions. A repeated question
+#' (and so a missing one) passed the row count, and the scorer returned NA or a k computed
+#' from the wrong items. "01" and 1 are the same question.
+#' @param dat Data frame with `subjectid` and `questionid`
+#' @return TRUE or character error message
+#' @export
+check_mcq_questions <- function(dat) {
+  question <- mcq_question_number(dat$questionid)
+  outside <- !question %in% 1:27
+  if (any(outside)) {
+    return(coded(
+      "mcq_question_number",
+      "MCQ question numbers must be the whole numbers 1 to 27; found: ",
+      quote_some(unique(as.character(dat$questionid[outside])), n = 5L), "."
+    ))
+  }
+  subject <- as.character(dat$subjectid)
+  repeated <- !is.na(subject) & duplicated(data.frame(subject, question))
+  if (any(repeated)) {
+    offenders <- unique(data.frame(subject, question)[repeated, ])
+    shown <- utils$head(offenders, 5L)
+    return(coded(
+      "mcq_repeated_question",
+      "These subjects answer a question more than once: ",
+      paste0(quote_value(shown$subject), " (question ", shown$question, ")", collapse = ", "),
+      if (nrow(offenders) > nrow(shown)) {
+        paste0(" (and ", nrow(offenders) - nrow(shown), " more)")
+      },
+      ". Each subject must answer each of the 27 questions exactly once."
+    ))
+  }
+  TRUE
+}
+
+#' MCQ question ids as numbers: "01", "1" and 1 are question 1
+#' @param questionid A column
+#' @return Numeric vector, NA where an id is not a number
+#' @export
+mcq_question_number <- function(questionid) {
+  suppressWarnings(as.numeric(as.character(questionid)))
+}
+
 #' Validate discounting data
 #' @param dat Data frame
 #' @return TRUE or character error message
@@ -474,8 +712,16 @@ check_discounting_data <- function(dat) {
     #     MCQ-long with an ordered identical() check; a reordered frame would pass
     #     a looser test here and then fall into the standard-data branch, whose
     #     NA-row dropping defeats MCQ imputation.
-    if (ncol(dat) == 28 && identical(cols[1], "subjectid")) return(check_mcq_wide_ids(dat))
-    if (identical(cols, c("subjectid", "questionid", "response"))) return(TRUE)
+    if (ncol(dat) == 28 && identical(cols[1], "subjectid")) {
+      chk <- check_mcq_wide_ids(dat)
+      if (is.character(chk)) return(chk)
+      return(check_mcq_responses(dat, 2:28))
+    }
+    if (identical(cols, c("subjectid", "questionid", "response"))) {
+      chk <- check_mcq_questions(dat)
+      if (is.character(chk)) return(chk)
+      return(check_mcq_responses(dat, 3L))
+    }
     return(coded(
       "mcq_shape",
       "27-Item MCQ data must be either 28 columns wide with subjectid first ",
@@ -494,7 +740,9 @@ check_discounting_data <- function(dat) {
   }
 
   if ("id" %in% cols) {
-    if (identical(cols, c("id", "x", "y"))) return(TRUE)
+    if (identical(cols, c("id", "x", "y"))) {
+      return(check_long_cells(dat, "long_ip_nonnumeric_cells", "Long indifference point data"))
+    }
     # id first and no x/y: the wide template shape (id + one column per delay).
     # prepare_discounting_data() already reshapes it; until 2026-09-06 this
     # branch rejected the app's own template_discounting_wide.csv.
@@ -660,7 +908,10 @@ prepare_discounting_data <- function(dat) {
 #' @export
 retype_data <- function(dat) {
   if (!is.numeric(dat$x)) {
-    dat$x <- readr$parse_number(dat$x)
+    dat$x <- parse_single_number(dat$x)
+  }
+  if (!is.numeric(dat$y)) {
+    dat$y <- parse_single_number(dat$y)
   }
   if ("group" %in% colnames(dat)) {
     dat |>

@@ -7,6 +7,10 @@ box::use(
   stats
 )
 
+box::use(
+  app / logic / startup_info,
+)
+
 # --- Excel Styling Constants & Factories ---
 
 #' Color palette for Excel export styling
@@ -201,10 +205,10 @@ style_data_sheet <- function(wb, sheet_name, data, openxlsx) {
 #' Build summary sheet data for Excel export
 #'
 #' @param settings List with analysis settings (equation, factors, id_var, x_var, y_var, etc.)
-#' @param version Application version string
+#' @param version Application version string; the running app's version by default
 #' @return Data frame with Item and Value columns for summary sheet
 #' @export
-build_summary_sheet <- function(settings, version = "1.0.0") {
+build_summary_sheet <- function(settings, version = startup_info$app_version()) {
   # Build string representations
   eq_str <- if (is.null(settings$equation)) {
     "N/A"
@@ -657,4 +661,37 @@ write_model_summary_sheet <- function(wb, model_text, openxlsx) {
   openxlsx$setColWidths(wb, "Model_Summary", cols = 1, widths = 120)
 
   invisible(TRUE)
+}
+
+#' The columns and data the exported systematic criteria are computed from
+#'
+#' Read from the same settings as the rest of the workbook, so that changing the sidebar
+#' after a fit cannot put the criteria of one response beside the model of another.
+#' @param settings Settings being exported (see `export_source()`), with `df_raw`
+#' @param group_by Columns picked in the on-screen grouping selector; only factors of the
+#'   exported settings are used
+#' @return Named list of arguments for `compute_systematic_criteria()`
+#' @export
+systematic_source <- function(settings, group_by) {
+  list(
+    df_raw = settings$df_raw,
+    id_col = settings$id_var,
+    x_col = settings$x_var,
+    y_col = settings$y_var,
+    group_vars = intersect(group_by, setdiff(settings$factors, c("None", "")))
+  )
+}
+
+#' What an export should describe: the fit, or the current sidebar
+#'
+#' A fitted model is exported with the settings and data it ran with. The sidebar can be
+#' changed afterwards without re-running; reading it live put new settings beside the old
+#' model's estimates.
+#' @param has_model Logical, whether a fitted model is being exported
+#' @param fitted Snapshot taken when the fit was started (NULL if none)
+#' @param live Current sidebar state
+#' @return `fitted` when there is a model and a snapshot, otherwise `live`
+#' @export
+export_source <- function(has_model, fitted, live) {
+  if (isTRUE(has_model) && !is.null(fitted)) fitted else live
 }

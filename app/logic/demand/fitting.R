@@ -9,6 +9,10 @@ box::use(
   rhino,
 )
 
+box::use(
+  app / logic / telemetry_schema[scrub_user_strings],
+)
+
 #' Map equation UI label to beezdemand equation code
 #'
 #' @param eq_label Character string from UI selectInput
@@ -107,7 +111,9 @@ results_cols_2dp <- c(
   "Q0d", "K", "R2", "Q0se", "AbsSS", "SdRes",
   "Q0Low", "Q0High", "EV", "Omaxd", "Pmaxd", "Omaxa", "Pmaxa"
 )
-results_cols_4dp <- c(
+# Significant digits, not decimal places: alpha is often 1e-5 or smaller, which four
+# decimal places turned into 0 in the table and its exports.
+results_cols_4sig <- c(
   "Alpha", "Alphase", "AlphaLow", "AlphaHigh",
   "alpha_star", "alpha_star_se"
 )
@@ -121,14 +127,14 @@ results_cols_hidden <- c(
 #' Format fit_demand_fixed output into a clean results data frame
 #'
 #' @param output List output from fit_demand_fixed (or synthetic grouped list)
-#' @return Formatted data frame with rounded columns
+#' @return Formatted data frame: 2 decimal places, alpha columns to 4 significant digits
 #' @export
 format_demand_results <- function(output) {
   output$results |>
     dplyr$select(!(Intensity:Pmaxe), -dplyr$any_of(results_cols_hidden)) |>
     dplyr$mutate(
       dplyr$across(dplyr$any_of(results_cols_2dp), \(x) round(x, 2)),
-      dplyr$across(dplyr$any_of(results_cols_4dp), \(x) round(x, 4))
+      dplyr$across(dplyr$any_of(results_cols_4sig), \(x) signif(x, 4))
     )
 }
 
@@ -181,7 +187,6 @@ fit_demand_grouped <- function(data, eq, agg, k, constrainq0 = NULL) {
     dplyr$group_by(group) |>
     dplyr$group_map(
       ~ {
-        grp <- as.character(dplyr$first(.y$group))
         fit_result <- tryCatch(
           fit_demand_fixed(
             data = .x,
@@ -191,7 +196,10 @@ fit_demand_grouped <- function(data, eq, agg, k, constrainq0 = NULL) {
             constrainq0 = constrainq0
           ),
           error = function(e) {
-            rhino$log$warn(paste0("Group '", grp, "' failed to fit: ", e$message))
+            # The label is the user's text and stays out of the log; the interface names the
+            # failed groups. The message is interpolated as data, not as a glue template.
+            fit_error <- scrub_user_strings(conditionMessage(e))
+            rhino$log$warn("A group failed to fit: {fit_error}")
             NULL
           }
         )
@@ -214,12 +222,7 @@ fit_demand_grouped <- function(data, eq, agg, k, constrainq0 = NULL) {
   failed_groups <- setdiff(all_groups, succeeded_groups)
 
   if (length(failed_groups) > 0) {
-    rhino$log$warn(
-      paste0(
-        length(failed_groups), " of ", length(all_groups),
-        " groups failed to fit: ", paste(failed_groups, collapse = ", ")
-      )
-    )
+    rhino$log$warn("{length(failed_groups)} of {length(all_groups)} groups failed to fit")
   }
 
   if (length(group_fits) == 0) {

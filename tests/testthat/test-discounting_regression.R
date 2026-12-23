@@ -5,7 +5,8 @@ box::use(
 )
 
 box::use(
-  app / logic / discounting / regression
+  app / logic / discounting / regression,
+  app / logic / discounting / scoring,
 )
 
 # --- Test data helpers --------------------------------------------------------
@@ -44,13 +45,41 @@ make_mock_results <- function() {
 
 describe("format_regression_results", {
 
-  it("rounds numeric columns to 4 decimal places", {
+  # A discounting rate, its standard error and interval, and a p-value can all be far
+  # smaller than 0.0001. Four decimal places showed and exported them as 0: a rate of
+  # zero, and p = 0.
+  it("keeps four significant digits of the estimate, its error, its interval and p", {
+    mock <- make_mock_results()
+    mock$estimate[1] <- 0.0000123449
+    mock$conf_low <- c(0.0000111111, 0.9, 0.5)
+    mock$conf_high <- c(0.0000135799, 1.1, 0.6)
+    result <- regression$format_regression_results(mock, id_levels = c("b", "a", "c"))
+
+    expect_identical(result$estimate, c(0.00001234, 0.9877, 0.5556))
+    expect_identical(result$std.error, c(0.001235, 0.009877, 0.005556))
+    expect_identical(result$p.value, c(0.00001234, 0.05, 0.1235))
+    expect_identical(result$conf_low[1], 0.00001111)
+    expect_identical(result$conf_high[1], 0.00001358)
+  })
+
+  # The optimiser's final tolerance is about 1e-8, and a good fit's deviance and residual
+  # sigma are small: four decimal places showed finTol as 0 and deviance to 2 digits.
+  it("keeps four significant digits of finTol, deviance and sigma", {
+    mock <- make_mock_results()
+    mock$finTol <- c(0.000000014901161, 0.000001, 0.5)
+    mock$deviance <- c(0.0033189747, 12.345678, 0.5)
+    mock$sigma <- c(0.025764218, 1.2345678, 0.5)
+    result <- regression$format_regression_results(mock, id_levels = c("b", "a", "c"))
+
+    expect_identical(result$finTol, c(0.0000000149, 0.000001, 0.5))
+    expect_identical(result$deviance, c(0.003319, 12.35, 0.5))
+    expect_identical(result$sigma, c(0.02576, 1.235, 0.5))
+  })
+
+  it("rounds the other numeric columns to 4 decimal places", {
     mock <- make_mock_results()
     result <- regression$format_regression_results(mock, id_levels = c("b", "a", "c"))
 
-    expect_equal(result$estimate, c(0.1235, 0.9877, 0.5556))
-    expect_equal(result$std.error, c(0.0012, 0.0099, 0.0056))
-    expect_equal(result$p.value, c(0, 0.05, 0.1235))
     expect_equal(result$R2, c(0.8765, 1, 0.1235))
     expect_equal(result$auc_regular, c(12.3457, 45.6789, 78.9012))
   })
@@ -200,17 +229,23 @@ describe("fit_and_format_regression", {
     expect_equal(levels(result$results$id), c("p1", "p2", "p3"))
   })
 
-  it("results numeric columns are rounded to 4 decimal places", {
+  it("results are rounded: 4 significant digits for estimate columns, 4 decimals for the rest", {
     dat <- make_dd_data()
     result <- suppressWarnings(
       regression$fit_and_format_regression(dat, equation = "hyperbolic", method = "two stage")
-    )
+    )$results
 
-    numeric_cols <- result$results[, sapply(result$results, is.numeric)]
-    all_rounded <- all(sapply(numeric_cols, function(col) {
-      all(col == round(col, 4), na.rm = TRUE)
-    }))
-    expect_true(all_rounded)
+    significant <- intersect(
+      c("estimate", "std.error", "conf_low", "conf_high", "p.value"), names(result)
+    )
+    expect_true(length(significant) >= 3)
+    for (col in significant) {
+      expect_equal(result[[col]], signif(result[[col]], 4), info = col)
+    }
+    decimals <- setdiff(names(result)[sapply(result, is.numeric)], significant)
+    for (col in decimals) {
+      expect_equal(result[[col]], round(result[[col]], 4), info = col)
+    }
   })
 
   it("results has one row per participant with two stage method", {
@@ -309,5 +344,25 @@ describe("fit_and_format_regression", {
     expect_type(result, "list")
     expect_s3_class(result$results, "data.frame")
     expect_equal(nrow(result$results), 1)
+  })
+})
+
+describe("a failed regression fit", {
+  it("gets a friendly message for the singular-gradient error (98f00fde)", {
+    # Delays in seconds. At the starting value k = 0.01, exp(-k * x) is exactly 0 at every
+    # delay here (the smallest is 86400), so the gradient has rank 0 and nlsLM raises the error.
+    dat <- make_dd_data()
+    dat$x <- dat$x * 86400
+
+    err <- expect_error(
+      regression$fit_and_format_regression(dat, equation = "Exponential", method = "Pooled")
+    )
+    raw <- conditionMessage(err)
+    expect_match(raw, "singular gradient", fixed = TRUE)
+
+    msg <- scoring$friendly_discounting_error(raw)
+    expect_match(msg, "could not be fit", fixed = TRUE)
+    expect_no_match(msg, "An error occurred during scoring", fixed = TRUE)
+    expect_no_match(msg, "singular gradient", fixed = TRUE)
   })
 })

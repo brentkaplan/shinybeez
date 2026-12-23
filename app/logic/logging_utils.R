@@ -13,6 +13,7 @@ box::use(
 )
 
 box::use(
+  app / logic / telemetry_schema[scrub_user_strings],
   app / logic / telemetry_utils
 )
 
@@ -178,17 +179,19 @@ log_structured <- function(
     data_summary
   )
 
-  # Log using appropriate level (main log)
+  # Log using appropriate level (main log). rhino::log treats its argument as a glue
+  # template, so the message is interpolated as data: braces in user text (a group
+  # label, a condition message) must be written as typed, never evaluated.
   switch(
     tolower(level),
-    "fatal" = log$fatal(formatted_message),
-    "error" = log$error(formatted_message),
-    "warn" = log$warn(formatted_message),
-    "success" = log$success(formatted_message),
-    "info" = log$info(formatted_message),
-    "debug" = log$debug(formatted_message),
-    "trace" = log$trace(formatted_message),
-    log$info(formatted_message) # default
+    "fatal" = log$fatal("{formatted_message}"),
+    "error" = log$error("{formatted_message}"),
+    "warn" = log$warn("{formatted_message}"),
+    "success" = log$success("{formatted_message}"),
+    "info" = log$info("{formatted_message}"),
+    "debug" = log$debug("{formatted_message}"),
+    "trace" = log$trace("{formatted_message}"),
+    log$info("{formatted_message}") # default
   )
 
   # Also write to category-specific log files
@@ -292,6 +295,10 @@ log_performance <- function(
 
 #' Log errors with enhanced context
 #'
+#' The log file outlives the session and is copied off the server, so ids and cell values
+#' quoted in the message are removed, as they are for telemetry. The notification the user
+#' sees is the caller's and keeps them.
+#'
 #' @param error_message Error message
 #' @param error_object Error object (if available)
 #' @param session_id Shiny session ID
@@ -307,10 +314,12 @@ log_error_enhanced <- function(
   session = NULL,
   details = NULL
 ) {
+  error_message <- scrub_user_strings(error_message, max_chars = 2000L)
   additional_data <- list(
     error_class = if (!is.null(error_object)) class(error_object)[1] else NULL,
     error_call = if (!is.null(error_object)) {
-      deparse(error_object$call)[1]
+      # a call built by do.call() carries its data inline
+      scrub_user_strings(deparse(error_object$call)[1])
     } else {
       NULL
     },
