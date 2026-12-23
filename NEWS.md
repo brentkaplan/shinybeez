@@ -1,4 +1,4 @@
-# shinybeez 1.5.0 (development)
+# shinybeez 1.5.0
 
 ## New Features
 
@@ -27,7 +27,8 @@
   uploading. `1,234.50` and `1,234,567` can only be grouped numbers and are still
   read as such.
 - **Accounting negatives are rejected** — `(3)` and `3-` in a number column are
-  rejected at upload. Before, they were read as 3.
+  rejected at upload. Before, they were read as 3 or became a missing value,
+  depending on the column.
 - **Long demand and indifference-point files are cell-checked** — a cell that
   does not hold exactly one number is rejected at upload, as in wide files.
   Before, it became missing or was read from its first digits. A cell with one
@@ -70,7 +71,7 @@
   `1` became one participant. Whole-number ids too long to store exactly (16 digits
   or more) are kept as text in every file type.
 - A minus sign typed by a word processor (`−3`) is read as a minus. Before, the
-  cell became a missing value.
+  cell was read as 3 or became a missing value, depending on the column.
 - In the wide-to-long mapper, a response with one number and a unit
   (`6 drinks`) is read as that number, and the preview reports how many
   responses were read from text and how many were dropped.
